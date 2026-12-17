@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query
 
 from services.dependencies import get_current_user
@@ -19,9 +21,15 @@ def feedback(
 @router.get("/recommend")
 def recommend(
     limit: int = Query(10, ge=1, le=50),
+    strategy: Literal["hybrid", "collaborative", "content", "genre"] = Query(
+        "hybrid",
+        description="hybrid = collaborative + content-based (default), "
+        "collaborative = similar users, content = similar to what you liked, "
+        "genre = your preferred genres",
+    ),
     current_user: dict = Depends(get_current_user),
 ):
-    return get_recommendation(current_user["userid"], limit)
+    return get_recommendation(current_user["userid"], limit, strategy=strategy)
 
 
 @router.get("/liked-movies")

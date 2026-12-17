@@ -19,7 +19,7 @@ def get_movie_detail(movieid: int):
         cursor.execute(
             """
             SELECT m.movieid, m.title, m.release_date, m.overview,
-                   m.original_language, m.poster_url,
+                   m.original_language, m.poster_url, m.vote_average, m.tmdb_id,
                    COALESCE(
                        ARRAY_AGG(g.name ORDER BY g.name) FILTER (WHERE g.name IS NOT NULL),
                        '{}'
@@ -44,7 +44,9 @@ def get_movie_detail(movieid: int):
         "overview": row[3],
         "language": row[4],
         "poster_url": row[5],
-        "genres": list(row[6]),
+        "vote_average": row[6],
+        "tmdb_id": row[7],
+        "genres": list(row[8]),
     }
 
 

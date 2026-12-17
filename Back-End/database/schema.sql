@@ -46,3 +46,20 @@ CREATE TABLE IF NOT EXISTS feedback (
     PRIMARY KEY (userid, movieid)
 );
 CREATE INDEX IF NOT EXISTS idx_feedback_movieid ON feedback(movieid);
+
+-- TMDB integration (sync_tmdb.py / on-demand search): added to existing databases too
+ALTER TABLE movies ADD COLUMN IF NOT EXISTS tmdb_id      INT;
+ALTER TABLE movies ADD COLUMN IF NOT EXISTS vote_average REAL;
+ALTER TABLE movies ADD COLUMN IF NOT EXISTS popularity   REAL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_movies_tmdb_id ON movies(tmdb_id);
+CREATE INDEX IF NOT EXISTS idx_movies_lower_title ON movies(lower(title));
+
+-- Supabase exposes the public schema through its REST API with the (public) anon key.
+-- RLS without policies blocks that API entirely; the backend connects as the table
+-- owner (postgres), which is not affected by RLS.
+ALTER TABLE movies       ENABLE ROW LEVEL SECURITY;
+ALTER TABLE genres       ENABLE ROW LEVEL SECURITY;
+ALTER TABLE movie_genres ENABLE ROW LEVEL SECURITY;
+ALTER TABLE users        ENABLE ROW LEVEL SECURITY;
+ALTER TABLE user_genres  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE feedback     ENABLE ROW LEVEL SECURITY;

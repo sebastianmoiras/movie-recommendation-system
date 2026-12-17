@@ -6,10 +6,14 @@ Built as a portfolio project to showcase **machine learning, backend, and full-s
 
 ## Features
 - User authentication (sign up, login, genre preferences)
-- Movie recommendations:
-  - Collaborative filtering
-  - Content-based filtering
-  - Semantic search with embeddings
+- Movie recommendations, selectable in the app:
+  - **Hybrid** (default): collaborative + content-based, blended
+  - **Collaborative filtering**: users with similar taste (+ demographic bonus)
+  - **Content-based filtering**: movies closest to your taste profile (embeddings)
+  - **Preferred genres**: cold-start fallback for new users
+- Semantic search with embeddings, plus live title search on TMDB
+- "More like this" on every movie page
+- Live catalogue from the [TMDB API](https://developer.themoviedb.org/) (trending, now playing, upcoming...)
 - Interactive frontend for browsing movies
 - API backend built with FastAPI
 - PostGreSQL database
@@ -28,7 +32,9 @@ Built as a portfolio project to showcase **machine learning, backend, and full-s
 cd Back-End
 cp example.env .env            # fill in DATABASE_URL and SECRET_KEY
 pip install -r requirements.txt
+python load_data.py            # one time: creates the tables and imports ../data.csv
 python init_vectors.py         # one time: builds the semantic-search index (.chroma_db/)
+python sync_tmdb.py            # optional, needs TMDB_API_KEY: adds the latest movies from TMDB
 uvicorn main:app --reload      # http://127.0.0.1:8000/docs
 ```
 
@@ -53,20 +59,46 @@ docker compose exec backend python init_vectors.py   # first run only, stored in
 | POST | `/signup` | - | JSON body: name, email, password, age, nationality, gender, preferred_genres (min 3) |
 | POST | `/login` | - | JSON body: email, password → JWT token |
 | GET | `/movies` | - | Random movies (`limit`, default 10) |
-| GET | `/movies/{id}` | - | Movie detail with genres |
+| GET | `/movies/{id}` | - | Movie detail with genres and TMDB rating |
+| GET | `/movies/{id}/similar` | - | Content-based "more like this" |
 | GET | `/genres` | - | All genres |
-| GET | `/search?query=` | - | Semantic search (MiniLM embeddings + Chroma) |
+| GET | `/search?query=` | - | Semantic search (MiniLM embeddings + Chroma), plus TMDB title matches |
 | POST | `/feedback` | Bearer | `movieid`, `rating` (1-5), `liked` |
-| GET | `/recommend` | Bearer | Personalized recommendations |
+| GET | `/recommend?strategy=` | Bearer | Personalized recommendations: `hybrid` (default), `collaborative`, `content`, `genre` |
 | GET | `/liked-movies` | Bearer | Movies the user liked |
 | GET | `/health` | - | Health check |
 
 ## How recommendations work
-1. Each feedback becomes a score: rating ±1 for like/dislike (clipped to 1-5).
-2. Cosine similarity is computed between the user and every user who rated at least one movie in common.
-3. Similar users get a small bonus for the same gender, nationality, and age (±5 years).
-4. The top 20 neighbours above the similarity threshold are combined: each unseen movie gets a similarity-weighted predicted score, and only movies predicted ≥ 3.5 are recommended.
-5. If there are not enough results, the list is filled with random movies from the user's preferred genres that they have not rated yet.
+Each feedback becomes a score: rating ±1 for like/dislike (clipped to 1-5).
+
+**Collaborative filtering (user-based)**
+1. Cosine similarity is computed between the user and every user who rated at least one movie in common.
+2. Similar users get a small bonus for the same gender, nationality, and age (±5 years).
+3. The top 20 neighbours above the similarity threshold are combined: each unseen movie gets a similarity-weighted predicted score, and only movies predicted ≥ 3.5 are recommended.
+
+**Content-based filtering**
+1. Every movie is embedded once (title + genres + overview, MiniLM) and stored in Chroma.
+2. The user's taste profile is the weighted sum of the embeddings of the movies they rated (Rocchio):
+   weight = score − 3, so loved movies pull the profile closer and disliked ones push it away.
+3. The movies nearest to that profile (cosine similarity) that the user has not rated are recommended.
+
+**Hybrid (default)**
+Both candidate lists are normalised to 0-1 and blended:
+`score = w · collaborative + (1 − w) · content`, where `w` grows from 0.3 to 0.7 as more similar users are found.
+New users lean on content, and the collaborative part takes over as the community grows.
+
+**Cold start**: whatever the strategy, empty slots are filled with unseen movies from the user's preferred genres.
+
+## Movie data: data.csv + TMDB
+- `data.csv` (≈9.6k movies, originally from TMDB) seeds the catalogue via `load_data.py`.
+- `sync_tmdb.py` pulls popular, trending, now playing, top rated and upcoming movies from TMDB:
+  new movies are inserted, known ones (also those from `data.csv`, matched by title + release date) are
+  updated with the latest overview, poster, rating and popularity, and only those movies are re-embedded.
+  Run it daily (cron, or a scheduled GitHub Action) to keep the catalogue fresh.
+- With `TMDB_API_KEY` set, `/search` also looks the title up on TMDB and imports matches on the fly,
+  so any movie can be found, rated and recommended.
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 
 

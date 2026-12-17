@@ -21,6 +21,14 @@ FALLBACK_GENRES = [
     (16, "Thriller"), (17, "TV Movie"), (18, "War"), (19, "Western"),
 ]
 
+# Recommendation strategies offered by the backend /recommend endpoint
+STRATEGIES = {
+    "hybrid": "✨ Hybrid (similar users + similar movies)",
+    "collaborative": "👥 Collaborative (users like you)",
+    "content": "🎞️ Content-based (like what you rated)",
+    "genre": "🎭 Your favourite genres",
+}
+
 DEFAULT_STATE = {
     "token": None,
     "user_name": "User",
@@ -31,6 +39,7 @@ DEFAULT_STATE = {
     "search_results": None,
     "search_query": "",
     "recommendations": None,
+    "rec_strategy": "hybrid",
     "liked_movies": None,
     "flash": None,
 }
@@ -89,6 +98,11 @@ def fetch_movie_detail(movie_id):
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
+def fetch_similar(movie_id):
+    return api("GET", f"/movies/{movie_id}/similar", params={"limit": 5})
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
 def fetch_genres():
     try:
         return [(g["genreid"], g["name"]) for g in api("GET", "/genres")]
@@ -140,7 +154,10 @@ def movie_grid(movies, key_prefix):
                 )
                 if movie_id:
                     if st.button("Detail", key=f"{key_prefix}_{i + j}_{movie_id}", width="stretch"):
-                        go("movie_detail", selected_movie=movie_id, previous_page=st.session_state["page"])
+                        current = st.session_state["page"]
+                        # From "More like this", Back should still return to the list page
+                        back = st.session_state.get("previous_page", "home") if current == "movie_detail" else current
+                        go("movie_detail", selected_movie=movie_id, previous_page=back)
                 else:
                     st.caption("⚠️ ID unavailable")
                 st.write("")
@@ -158,6 +175,11 @@ def sidebar_menu():
         go("liked_movies")
     if st.sidebar.button("🚪 Logout", width="stretch"):
         logout()
+    st.sidebar.divider()
+    st.sidebar.caption(
+        "Movie data and posters from [TMDB](https://www.themoviedb.org). "
+        "This product uses the TMDB API but is not endorsed or certified by TMDB."
+    )
 
 
 # === LOGIN PAGE ===
@@ -249,14 +271,26 @@ def signup_page():
 
 
 # === HOME PAGE ===
+def clear_search():
+    # Runs as a button callback, i.e. before the widgets are drawn, so the box may be reset
+    st.session_state["search_results"] = None
+    st.session_state["search_query"] = ""
+    st.session_state["search_box"] = ""
+
+
 def home_page():
     sidebar_menu()
     st.markdown(f"### 👋 Hello, {html.escape(st.session_state.get('user_name', 'User'))}")
 
     st.subheader("🔎 Search Movies")
+    # Keyed widget (not value=...): a changing value= recreates the widget, which
+    # replaced newly typed text with the previous query. Restored when coming back
+    # to this page, because Streamlit drops widget state on other pages.
+    if "search_box" not in st.session_state:
+        st.session_state["search_box"] = st.session_state["search_query"]
     with st.form("search_form", border=False):
         c1, c2 = st.columns([5, 1], vertical_alignment="bottom")
-        query = c1.text_input("Type what you want to search:", value=st.session_state["search_query"])
+        query = c1.text_input("Type what you want to search:", key="search_box")
         submitted = c2.form_submit_button("Search", width="stretch")
 
     if submitted:
@@ -283,10 +317,7 @@ def home_page():
     if st.session_state["search_results"] is not None:
         c1, c2 = st.columns([5, 1], vertical_alignment="center")
         c1.subheader(f"🎬 Results for “{st.session_state['search_query']}”")
-        if c2.button("✖ Clear search", width="stretch"):
-            st.session_state["search_results"] = None
-            st.session_state["search_query"] = ""
-            st.rerun()
+        c2.button("✖ Clear search", width="stretch", on_click=clear_search)
         movies = st.session_state["search_results"]
         if not movies:
             st.info("No movies found.")
@@ -329,6 +360,10 @@ def movie_detail_page():
         st.write(f"📅 Release Date: {m.get('release_date') or '-'}")
         st.write(f"🌐 Language: {m.get('language') or '-'}")
         st.write(f"🎭 Genres: {', '.join(m.get('genres') or []) or '-'}")
+        if m.get("vote_average"):
+            st.write(f"⭐ TMDB rating: {m['vote_average']:.1f} / 10")
+        if m.get("tmdb_id"):
+            st.markdown(f"[View on TMDB ↗](https://www.themoviedb.org/movie/{int(m['tmdb_id'])})")
         st.write("**Overview:**")
         st.write(m.get("overview") or "No description")
 
@@ -352,6 +387,18 @@ def movie_detail_page():
             except ApiError as e:
                 st.error(f"Error feedback: {e}")
 
+    st.divider()
+    st.subheader("🎞️ More like this")
+    try:
+        similar = fetch_similar(movie_id)
+    except ApiError as e:
+        st.caption(f"Could not load similar movies: {e}")
+    else:
+        if similar:
+            movie_grid(similar, f"similar_{movie_id}")
+        else:
+            st.caption("No similar movies found.")
+
 
 # === RECOMMENDATION PAGE ===
 def recommend_page():
@@ -361,19 +408,37 @@ def recommend_page():
     if c2.button("🔄 Refresh", width="stretch"):
         st.session_state["recommendations"] = None
 
-    if st.session_state["recommendations"] is None:
+    # The widget keeps its own state under a key. Passing a changing index= instead makes
+    # Streamlit treat it as a new widget on every change, which swallows the next click.
+    # Streamlit drops widget state when the page is left, so restore it from rec_strategy.
+    if "rec_strategy_widget" not in st.session_state:
+        st.session_state["rec_strategy_widget"] = st.session_state["rec_strategy"]
+    strategy = st.radio(
+        "Recommendation method",
+        options=list(STRATEGIES),
+        format_func=STRATEGIES.get,
+        horizontal=True,
+        key="rec_strategy_widget",
+    )
+    st.session_state["rec_strategy"] = strategy
+
+    cached = st.session_state["recommendations"]
+    if cached is None or cached.get("strategy") != strategy:
         try:
             with st.spinner("Finding movies for you..."):
                 st.session_state["recommendations"] = api(
-                    "GET", "/recommend", auth=True, params={"limit": 10}
+                    "GET", "/recommend", auth=True, params={"limit": 10, "strategy": strategy}
                 )
         except ApiError as e:
             st.error(f"Failed to get recommendations: {e}")
             return
 
     data = st.session_state["recommendations"]
-    st.caption(f"Recommendation method: {data.get('method', '-')}")
+    st.caption(f"Used: {data.get('method', '-')}")
     movies = data.get("movies", [])
+    if strategy in ("collaborative", "content") and "preferred-genres" in data.get("method", ""):
+        st.info("Rate and like a few movies to get more personal picks: "
+                "for now the list is filled from your favourite genres.")
     if not movies:
         st.info("No recommendation for now.")
     else:
