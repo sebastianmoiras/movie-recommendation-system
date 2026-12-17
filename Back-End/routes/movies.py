@@ -1,40 +1,28 @@
-from fastapi import APIRouter, Query
-from db.connection import get_connection
+from fastapi import APIRouter, HTTPException, Query
 
-from services.movie_service import get_movie_detail
-from fastapi import HTTPException
-
-router = APIRouter()
-
-# ambil 10 film random
-@router.get("/movies")
-def get_movies():
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT movieid, title, poster_url
-        FROM movies
-        ORDER BY RANDOM()
-        LIMIT 10
-    """)
-    rows = cursor.fetchall()
-    conn.close()
-    
-    return [
-        {
-            "movieid": r[0],
-            "title": r[1],
-            "poster_url": r[2]
-        }
-        for r in rows
-    ]
-
-
+from services.movie_service import get_genres, get_movie_detail, get_random_movies
 from services.vector_service import search_by_embedding
 
+router = APIRouter(tags=["movies"])
+
+
+@router.get("/movies")
+def get_movies(limit: int = Query(10, ge=1, le=50)):
+    """Random movies for the home page."""
+    return get_random_movies(limit)
+
+
 @router.get("/search")
-def search_movies(query: str = Query(..., min_length=1)):
-    return search_by_embedding(query, n_results=10)
+def search_movies(
+    query: str = Query(..., min_length=1, max_length=200),
+    limit: int = Query(10, ge=1, le=50),
+):
+    return search_by_embedding(query, n_results=limit)
+
+
+@router.get("/genres")
+def genres():
+    return get_genres()
 
 
 @router.get("/movies/{movieid}")

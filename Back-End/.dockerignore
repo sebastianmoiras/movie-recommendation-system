@@ -8,6 +8,9 @@ venv/
 .venv/
 .cache/
 .huggingface/
+.env
+*.env
+!example.env
 *.csv
 *.parquet
 *.bin

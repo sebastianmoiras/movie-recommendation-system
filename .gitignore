@@ -1,0 +1,17 @@
+# Secrets
+.env
+*.env
+!example.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Local data / caches
+.chroma_db/
+.cache/
+.ipynb_checkpoints/
+.DS_Store

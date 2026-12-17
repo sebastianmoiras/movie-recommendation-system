@@ -1,8 +1,11 @@
 from fastapi import APIRouter
+
+from schemas import LoginRequest
 from services.auth_service import login_user
 
-router = APIRouter()
+router = APIRouter(tags=["auth"])
+
 
 @router.post("/login")
-def login(email: str, password: str):
-    return login_user(email, password)
+def login(body: LoginRequest):
+    return login_user(body.email, body.password)

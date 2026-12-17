@@ -1,17 +1,32 @@
-from fastapi import APIRouter, Depends
-from services.dependencies import get_current_user
-from services.recommender_service import add_feedback, get_recommendation, get_liked_movies
+from fastapi import APIRouter, Depends, Query
 
-router = APIRouter()
+from services.dependencies import get_current_user
+from services.recommender_service import add_feedback, get_liked_movies, get_recommendation
+
+router = APIRouter(tags=["recommendation"])
+
 
 @router.post("/feedback")
-def feedback(movieid: int, rating: int, liked: bool, current_user: dict = Depends(get_current_user)):
+def feedback(
+    movieid: int,
+    liked: bool,
+    rating: int = Query(..., ge=1, le=5),
+    current_user: dict = Depends(get_current_user),
+):
     return add_feedback(current_user["userid"], movieid, rating, liked)
 
+
 @router.get("/recommend")
-def recommend(limit: int = 10, current_user: dict = Depends(get_current_user)):
+def recommend(
+    limit: int = Query(10, ge=1, le=50),
+    current_user: dict = Depends(get_current_user),
+):
     return get_recommendation(current_user["userid"], limit)
 
+
 @router.get("/liked-movies")
-def liked_movies(limit: int = 50, current_user: dict = Depends(get_current_user)):
+def liked_movies(
+    limit: int = Query(50, ge=1, le=200),
+    current_user: dict = Depends(get_current_user),
+):
     return {"movies": get_liked_movies(current_user["userid"], limit)}

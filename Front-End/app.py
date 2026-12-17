@@ -1,310 +1,383 @@
-import streamlit as st
-import requests
+import html
 import os
+
+import requests
+import streamlit as st
 from dotenv import load_dotenv
 
 load_dotenv()
-BASE_URL = os.getenv("BASE_URL")
+BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+REQUEST_TIMEOUT = 30  # seconds (search can be slow on a cold start)
+COLS_PER_ROW = 5
 
-if "token" not in st.session_state:
-    st.session_state["token"] = None
-if "user_name" not in st.session_state:
-    st.session_state["user_name"] = "User"
-if "userid" not in st.session_state:
-    st.session_state["userid"] = None
-if "page" not in st.session_state:
-    st.session_state["page"] = "login"
-if "selected_movie" not in st.session_state:
-    st.session_state["selected_movie"] = None
-if "movies_cache" not in st.session_state:
-    st.session_state["movies_cache"] = []
-if "search_results" not in st.session_state:
-    st.session_state["search_results"] = []
+st.set_page_config(page_title="Notflix", page_icon="🎬", layout="wide")
+
+# Used only if the backend /genres endpoint is unavailable
+FALLBACK_GENRES = [
+    (1, "Action"), (2, "Adventure"), (3, "Animation"), (4, "Comedy"),
+    (5, "Crime"), (6, "Documentary"), (7, "Drama"), (8, "Family"),
+    (9, "Fantasy"), (10, "History"), (11, "Horror"), (12, "Music"),
+    (13, "Mystery"), (14, "Romance"), (15, "Science Fiction"),
+    (16, "Thriller"), (17, "TV Movie"), (18, "War"), (19, "Western"),
+]
+
+DEFAULT_STATE = {
+    "token": None,
+    "user_name": "User",
+    "userid": None,
+    "page": "login",
+    "selected_movie": None,
+    "movies_cache": [],
+    "search_results": None,
+    "search_query": "",
+    "recommendations": None,
+    "liked_movies": None,
+    "flash": None,
+}
+for key, value in DEFAULT_STATE.items():
+    st.session_state.setdefault(key, value)
+
+
+# === API HELPERS ===
+@st.cache_resource
+def _http():
+    # One shared session re-uses TCP/TLS connections to the backend
+    return requests.Session()
+
+
+class ApiError(Exception):
+    pass
+
+
+def _error_message(res):
+    try:
+        data = res.json()
+    except ValueError:
+        return f"Server error (status {res.status_code})"
+    detail = data.get("detail") if isinstance(data, dict) else None
+    if isinstance(detail, list):  # FastAPI validation errors
+        return "; ".join(
+            str(d.get("msg", d)).removeprefix("Value error, ") for d in detail
+        )
+    return detail or data.get("message") or f"Request failed (status {res.status_code})"
+
+
+def api(method, path, auth=False, **kwargs):
+    """Call the backend and return the parsed JSON, or raise ApiError with a readable message."""
+    headers = kwargs.pop("headers", {})
+    if auth:
+        headers["Authorization"] = f"Bearer {st.session_state['token']}"
+    try:
+        res = _http().request(
+            method, f"{BASE_URL}{path}", headers=headers, timeout=REQUEST_TIMEOUT, **kwargs
+        )
+    except requests.RequestException as e:
+        raise ApiError(f"Cannot reach the server: {e}")
+
+    if res.status_code == 401 and auth:
+        # Token expired or invalid: send the user back to login
+        logout("Your session has expired, please login again.")
+    if not res.ok:
+        raise ApiError(_error_message(res))
+    return res.json()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_movie_detail(movie_id):
+    # Movie details are public and rarely change, so cache them for everyone
+    return api("GET", f"/movies/{movie_id}")
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_genres():
+    try:
+        return [(g["genreid"], g["name"]) for g in api("GET", "/genres")]
+    except ApiError:
+        return FALLBACK_GENRES
+
+
+def invalidate_user_data():
+    st.session_state["recommendations"] = None
+    st.session_state["liked_movies"] = None
+
+
+def go(page, **state):
+    st.session_state.update(state)
+    st.session_state["page"] = page
+    st.rerun()
+
+
+def logout(message=None):
+    st.session_state.clear()
+    for key, value in DEFAULT_STATE.items():
+        st.session_state[key] = value
+    st.session_state["flash"] = ("warning", message) if message else None
+    st.rerun()
+
+
+def show_flash():
+    flash = st.session_state.get("flash")
+    if flash:
+        kind, message = flash
+        getattr(st, kind)(message)
+        st.session_state["flash"] = None
+
+
+# === UI COMPONENTS ===
+def movie_grid(movies, key_prefix):
+    for i in range(0, len(movies), COLS_PER_ROW):
+        cols = st.columns(COLS_PER_ROW, gap="medium")
+        for j, (col, m) in enumerate(zip(cols, movies[i : i + COLS_PER_ROW])):
+            movie_id = m.get("movieid")
+            with col:
+                if m.get("poster_url"):
+                    st.image(m["poster_url"], width="stretch")
+                title = html.escape(m.get("title") or "Untitled")
+                st.markdown(
+                    f"<div title='{title}' style='text-align:center; font-size:14px; font-weight:bold; "
+                    f"white-space:nowrap; overflow:hidden; text-overflow:ellipsis;'>{title}</div>",
+                    unsafe_allow_html=True,
+                )
+                if movie_id:
+                    if st.button("Detail", key=f"{key_prefix}_{i + j}_{movie_id}", width="stretch"):
+                        go("movie_detail", selected_movie=movie_id, previous_page=st.session_state["page"])
+                else:
+                    st.caption("⚠️ ID unavailable")
+                st.write("")
 
 
 # === SIDEBAR MENU ===
 def sidebar_menu():
     st.sidebar.title("📌 Menu")
-
-    if st.sidebar.button("🏠 Home"):
-        st.session_state["page"] = "home"
-        st.rerun()
-
-    if st.sidebar.button("⭐ My Recommendations"):
-        st.session_state["page"] = "recommend"
-        st.rerun()
-
-    if st.sidebar.button("❤️ My Liked Movies"):
-        st.session_state["page"] = "liked_movies"
-        st.rerun()
-
-    if st.sidebar.button("🚪 Logout"):
-        st.session_state.clear()
-        st.session_state["page"] = "login"
-        st.rerun()
+    st.sidebar.caption(f"Logged in as **{st.session_state.get('user_name', 'User')}**")
+    if st.sidebar.button("🏠 Home", width="stretch"):
+        go("home")
+    if st.sidebar.button("⭐ My Recommendations", width="stretch"):
+        go("recommend")
+    if st.sidebar.button("❤️ My Liked Movies", width="stretch"):
+        go("liked_movies")
+    if st.sidebar.button("🚪 Logout", width="stretch"):
+        logout()
 
 
 # === LOGIN PAGE ===
 def login_page():
     st.title("🔐 Login to Notflix")
-    email = st.text_input("Email")
-    password = st.text_input("Password", type="password")
+    show_flash()
 
-    if st.button("Login"):
-        try:
-            res = requests.post(
-                f"{BASE_URL}/login",
-                params={"email": email, "password": password}
-            )
-            data = res.json()
+    with st.form("login_form"):
+        email = st.text_input("Email")
+        password = st.text_input("Password", type="password")
+        submitted = st.form_submit_button("Login", type="primary")
 
-            if data.get("success"):
-                st.session_state["token"] = data["token"]
-                st.session_state["user_name"] = data.get("name", "User")
-                st.session_state["userid"] = data.get("userid")
-                st.session_state["page"] = "home"
-                st.rerun()
-            else:
-                st.error(data.get("message", "Login failed"))
-        except Exception as e:
-            st.error(f"Login error: {e}")
+    if submitted:
+        if not email or not password:
+            st.error("Please fill in email and password")
+        else:
+            try:
+                with st.spinner("Logging in..."):
+                    data = api("POST", "/login", json={"email": email, "password": password})
+                if data.get("success"):
+                    go(
+                        "home",
+                        token=data["token"],
+                        user_name=data.get("name", "User"),
+                        userid=data.get("userid"),
+                    )
+                else:
+                    st.error(data.get("message", "Login failed"))
+            except ApiError as e:
+                st.error(f"Login error: {e}")
 
     st.markdown("No account?")
     if st.button("Sign Up"):
-        st.session_state["page"] = "signup"
-        st.rerun()
+        go("signup")
 
 
 # === SIGNUP PAGE ===
 def signup_page():
     st.title("📝 Create Account")
-    name = st.text_input("Name")
-    email = st.text_input("Email")
-    password = st.text_input("Password", type="password")
-    age = st.number_input("Age", min_value=1, max_value=120)
-    nationality = st.text_input("Nationality")
-    gender = st.radio("Gender", ["male", "female"])
 
-    genres = st.multiselect(
-        "Preferred Genres (min 3)",
-        options=[
-            (1, "Action"), (2, "Adventure"), (3, "Animation"), (4, "Comedy"),
-            (5, "Crime"), (6, "Documentary"), (7, "Drama"), (8, "Family"),
-            (9, "Fantasy"), (10, "History"), (11, "Horror"), (12, "Music"),
-            (13, "Mystery"), (14, "Romance"), (15, "Science Fiction"),
-            (16, "Thriller"), (17, "TV Movie"), (18, "War"), (19, "Western")
-        ],
-        format_func=lambda x: x[1]
-    )
+    with st.form("signup_form"):
+        name = st.text_input("Name")
+        email = st.text_input("Email")
+        password = st.text_input(
+            "Password", type="password",
+            help="At least 8 characters, with an uppercase letter and a number",
+        )
+        age = st.number_input("Age", min_value=1, max_value=120, value=18)
+        nationality = st.text_input("Nationality")
+        gender = st.radio("Gender", ["male", "female"], horizontal=True)
+        genres = st.multiselect(
+            "Preferred Genres (min 3)", options=fetch_genres(), format_func=lambda x: x[1]
+        )
+        submitted = st.form_submit_button("Sign Up", type="primary")
 
-    if st.button("Sign Up"):
-        if "@" not in email:
-            st.error("Email must contains @")
+    if submitted:
+        if not name.strip() or not nationality.strip():
+            st.error("Name and nationality are required")
+        elif "@" not in email:
+            st.error("Email must contain @")
         elif len(password) < 8 or not any(c.isupper() for c in password) or not any(c.isdigit() for c in password):
             st.error("Password must be at least 8 characters long, contain an uppercase letter, and a number!!")
         elif len(genres) < 3:
-            st.error("Pick at least 3 genres:")
+            st.error("Pick at least 3 genres")
         else:
-            genre_ids = [g[0] for g in genres]
             try:
-                res = requests.post(
-                    f"{BASE_URL}/signup",
-                    params={
+                data = api(
+                    "POST", "/signup",
+                    json={
                         "name": name,
                         "email": email,
                         "password": password,
-                        "age": age,
-                        "nationality": nationality.lower(),
+                        "age": int(age),
+                        "nationality": nationality,
                         "gender": gender,
-                        "preferred_genres": genre_ids
-                    }
+                        "preferred_genres": [g[0] for g in genres],
+                    },
                 )
-                data = res.json()
                 if data.get("success"):
-                    st.success("Signup successful, please login!")
-                    st.session_state["page"] = "login"
-                    st.rerun()
+                    # Shown on the login page after the rerun
+                    go("login", flash=("success", "Signup successful, please login!"))
                 else:
                     st.error(data.get("message", "Signup failed"))
-            except Exception as e:
+            except ApiError as e:
                 st.error(f"Signup error: {e}")
 
     if st.button("Back to Login"):
-        st.session_state["page"] = "login"
-        st.rerun()
+        go("login")
 
 
 # === HOME PAGE ===
 def home_page():
     sidebar_menu()
-    st.markdown(f"### 👋 Hello, {st.session_state.get('user_name', 'User')}")
+    st.markdown(f"### 👋 Hello, {html.escape(st.session_state.get('user_name', 'User'))}")
 
     st.subheader("🔎 Search Movies")
-    query = st.text_input("type what you want to search:")
-    if st.button("Search"):
-        headers = {"Authorization": f"Bearer {st.session_state['token']}"}
-        try:
-            res = requests.get(f"{BASE_URL}/search", params={"query": query}, headers=headers)
-            if res.status_code == 200:
-                st.session_state["search_results"] = res.json()
-            else:
-                st.error("Search failed.")
-        except Exception as e:
-            st.error(f"Error search: {e}")
+    with st.form("search_form", border=False):
+        c1, c2 = st.columns([5, 1], vertical_alignment="bottom")
+        query = c1.text_input("Type what you want to search:", value=st.session_state["search_query"])
+        submitted = c2.form_submit_button("Search", width="stretch")
 
-    movies = st.session_state["search_results"] or st.session_state["movies_cache"]
+    if submitted:
+        if query.strip():
+            try:
+                with st.spinner("Searching..."):
+                    st.session_state["search_results"] = api(
+                        "GET", "/search", auth=True, params={"query": query.strip()}
+                    )
+                st.session_state["search_query"] = query
+            except ApiError as e:
+                st.error(f"Search failed: {e}")
+        else:
+            st.session_state["search_results"] = None
+            st.session_state["search_query"] = ""
 
-    if not st.session_state["movies_cache"] and not st.session_state["search_results"]:
-        headers = {"Authorization": f"Bearer {st.session_state['token']}"}
+    if not st.session_state["movies_cache"]:
         try:
-            res = requests.get(f"{BASE_URL}/movies", headers=headers)
-            if res.status_code == 200:
-                st.session_state["movies_cache"] = res.json()
-                movies = st.session_state["movies_cache"]
-            else:
-                st.error("Failed to fetch movies")
-                return
-        except Exception as e:
-            st.error(f"Error fetching movies: {e}")
+            st.session_state["movies_cache"] = api("GET", "/movies", auth=True)
+        except ApiError as e:
+            st.error(f"Failed to fetch movies: {e}")
             return
 
-    st.subheader("🎬 Movie List")
+    if st.session_state["search_results"] is not None:
+        c1, c2 = st.columns([5, 1], vertical_alignment="center")
+        c1.subheader(f"🎬 Results for “{st.session_state['search_query']}”")
+        if c2.button("✖ Clear search", width="stretch"):
+            st.session_state["search_results"] = None
+            st.session_state["search_query"] = ""
+            st.rerun()
+        movies = st.session_state["search_results"]
+        if not movies:
+            st.info("No movies found.")
+    else:
+        c1, c2 = st.columns([5, 1], vertical_alignment="center")
+        c1.subheader("🎬 Movie List")
+        if c2.button("🔄 Shuffle", width="stretch"):
+            st.session_state["movies_cache"] = []
+            st.rerun()
+        movies = st.session_state["movies_cache"]
 
-    cols_per_row = 5
-    for i in range(0, len(movies), cols_per_row):
-        cols = st.columns(cols_per_row, gap="medium")
-        for j, col in enumerate(cols):
-            if i + j < len(movies):
-                m = movies[i + j]
-                movie_id = m.get("movieid")
-
-                with col:
-                    st.markdown("<div style='margin-bottom:35px; padding:8px;'>", unsafe_allow_html=True)
-                    if "poster_url" in m and m["poster_url"]:
-                        st.image(m["poster_url"], use_container_width=True)
-
-                    st.markdown(
-                        f"<div style='text-align:center; font-size:14px; font-weight:bold; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;'>{m.get('title','Untitled')}</div>",
-                        unsafe_allow_html=True
-                    )
-
-                    if movie_id:
-                        if st.button("Detail", key=f"detail_{i}_{j}"):
-                            st.session_state["selected_movie"] = movie_id
-                            st.session_state["page"] = "movie_detail"
-                            st.rerun()
-                    else:
-                        st.markdown("<div style='color:yellow; text-align:center;'>⚠️ ID unavailable</div>", unsafe_allow_html=True)
-                    st.markdown("</div>", unsafe_allow_html=True)
+    movie_grid(movies, "home")
 
 
 # === MOVIE DETAIL PAGE ===
 def movie_detail_page():
     sidebar_menu()
+    back_page = st.session_state.get("previous_page", "home")
     movie_id = st.session_state["selected_movie"]
+
+    if st.button("⬅️ Back"):
+        go(back_page)
+
     if not movie_id:
         st.error("⚠️ Movie ID is invalid.")
-        if st.button("⬅️ Back to Movies"):
-            st.session_state["page"] = "home"
-            st.rerun()
         return
 
-    headers = {"Authorization": f"Bearer {st.session_state['token']}"}
-    res = requests.get(f"{BASE_URL}/movies/{movie_id}", headers=headers)
+    try:
+        m = fetch_movie_detail(movie_id)
+    except ApiError as e:
+        st.error(f"Movie details not found: {e}")
+        return
 
-    if res.status_code == 200:
-        m = res.json()
-        col1, col2 = st.columns([1, 2])
-        with col1:
-            st.image(m.get("poster_url", ""), use_container_width=True)
-        with col2:
-            st.markdown(f"## {m.get('title','Untitled')}")
-            st.write(f"📅 Release Date: {m.get('release_date','-')}")
-            st.write(f"🌐 Language: {m.get('language','-')}")
-            st.write(f"🎭 Genres: {', '.join(m.get('genres', [])) if m.get('genres') else '-'}")
-            st.write("**Overview:**")
-            st.write(m.get("overview", "No description"))
+    col1, col2 = st.columns([1, 2])
+    with col1:
+        if m.get("poster_url"):
+            st.image(m["poster_url"], width="stretch")
+    with col2:
+        st.markdown(f"## {m.get('title') or 'Untitled'}")
+        st.write(f"📅 Release Date: {m.get('release_date') or '-'}")
+        st.write(f"🌐 Language: {m.get('language') or '-'}")
+        st.write(f"🎭 Genres: {', '.join(m.get('genres') or []) or '-'}")
+        st.write("**Overview:**")
+        st.write(m.get("overview") or "No description")
 
-            st.subheader("⭐ Your Feedback")
+        st.subheader("⭐ Your Feedback")
+        with st.form(f"feedback_{movie_id}"):
             rating = st.slider("Rating (1-5)", 1, 5, 3)
-            liked = st.radio("Do you like this movie?", ["👍 Like", "👎 Dislike"])
+            liked = st.radio("Do you like this movie?", ["👍 Like", "👎 Dislike"], horizontal=True)
+            submitted = st.form_submit_button("Submit Feedback", type="primary")
 
-            if st.button("Submit Feedback"):
-                try:
-                    res = requests.post(
-                        f"{BASE_URL}/feedback",
-                        params={
-                            "userid": st.session_state["userid"],
-                            "movieid": movie_id,
-                            "rating": rating,
-                            "liked": True if liked == "👍 Like" else False
-                        },
-                        headers=headers
-                    )
-                    data = res.json()
-                    if data.get("success"):
-                        st.success("Feedback saved!")
-                    else:
-                        st.error(data.get("message", "Failed to save feedback"))
-                except Exception as e:
-                    st.error(f"Error feedback: {e}")
-    else:
-        st.error(f"Movie details not found (status {res.status_code})")
-
-    if st.button("⬅️ Back to Movies"):
-        st.session_state["page"] = "home"
-        st.rerun()
+        if submitted:
+            try:
+                data = api(
+                    "POST", "/feedback", auth=True,
+                    params={"movieid": movie_id, "rating": rating, "liked": liked == "👍 Like"},
+                )
+                if data.get("success"):
+                    invalidate_user_data()  # recommendations / liked list depend on feedback
+                    st.success("Feedback saved!")
+                else:
+                    st.error(data.get("message", "Failed to save feedback"))
+            except ApiError as e:
+                st.error(f"Error feedback: {e}")
 
 
 # === RECOMMENDATION PAGE ===
 def recommend_page():
     sidebar_menu()
-    st.title("⭐ Recommended For You")
+    c1, c2 = st.columns([5, 1], vertical_alignment="center")
+    c1.title("⭐ Recommended For You")
+    if c2.button("🔄 Refresh", width="stretch"):
+        st.session_state["recommendations"] = None
 
-    headers = {"Authorization": f"Bearer {st.session_state['token']}"}
-    try:
-        res = requests.get(
-            f"{BASE_URL}/recommend",
-            params={"userid": st.session_state["userid"], "limit": 10},
-            headers=headers
-        )
-        if res.status_code == 200:
-            data = res.json()
-            st.caption(f"Recommendation method: {data.get('method','-')}")
-            movies = data.get("movies", [])
-            if not movies:
-                st.info("No recommendation for now.")
-            else:
-                cols_per_row = 5
-                for i in range(0, len(movies), cols_per_row):
-                    cols = st.columns(cols_per_row, gap="medium")
-                    for j, col in enumerate(cols):
-                        if i + j < len(movies):
-                            m = movies[i+j]
-                            movie_id = m.get("movieid")
-                            with col:
-                                st.markdown("<div style='margin-bottom:35px; padding:8px;'>", unsafe_allow_html=True)
-                                if "poster_url" in m and m["poster_url"]:
-                                    st.image(m["poster_url"], use_container_width=True)
+    if st.session_state["recommendations"] is None:
+        try:
+            with st.spinner("Finding movies for you..."):
+                st.session_state["recommendations"] = api(
+                    "GET", "/recommend", auth=True, params={"limit": 10}
+                )
+        except ApiError as e:
+            st.error(f"Failed to get recommendations: {e}")
+            return
 
-                                # judul di-truncate (kayak homepage)
-                                st.markdown(
-                                    f"<div style='text-align:center; font-size:14px; font-weight:bold; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;'>{m.get('title','Untitled')}</div>",
-                                    unsafe_allow_html=True
-                                )
-
-                                if movie_id:
-                                    if st.button("Detail", key=f"rec_detail_{i}_{j}"):
-                                        st.session_state["selected_movie"] = movie_id
-                                        st.session_state["page"] = "movie_detail"
-                                        st.rerun()
-                                else:
-                                    st.markdown("<div style='color:yellow; text-align:center;'>⚠️ ID unavailable</div>", unsafe_allow_html=True)
-                                st.markdown("</div>", unsafe_allow_html=True)
-        else:
-            st.error("Failed to get recommendations.")
-    except Exception as e:
-        st.error(f"Recommendation error: {e}")
+    data = st.session_state["recommendations"]
+    st.caption(f"Recommendation method: {data.get('method', '-')}")
+    movies = data.get("movies", [])
+    if not movies:
+        st.info("No recommendation for now.")
+    else:
+        movie_grid(movies, "rec")
 
 
 # === LIKED MOVIES PAGE ===
@@ -312,69 +385,34 @@ def liked_movies_page():
     sidebar_menu()
     st.title("❤️ My Liked Movies")
 
-    headers = {"Authorization": f"Bearer {st.session_state['token']}"}
-    try:
-        res = requests.get(
-            f"{BASE_URL}/liked-movies",
-            params={"userid": st.session_state["userid"], "limit": 20},
-            headers=headers
-        )
-        if res.status_code == 200:
-            data = res.json()
-            movies = data.get("movies", [])
-            if not movies:
-                st.info("You haven't liked any movies yet.")
-            else:
-                cols_per_row = 5
-                for i in range(0, len(movies), cols_per_row):
-                    cols = st.columns(cols_per_row, gap="medium")
-                    for j, col in enumerate(cols):
-                        if i + j < len(movies):
-                            m = movies[i+j]
-                            movie_id = m.get("movieid")
+    if st.session_state["liked_movies"] is None:
+        try:
+            data = api("GET", "/liked-movies", auth=True, params={"limit": 50})
+            st.session_state["liked_movies"] = data.get("movies", [])
+        except ApiError as e:
+            st.error(f"Failed to get liked movies: {e}")
+            return
 
-                            with col:
-                                st.markdown("<div style='margin-bottom:35px; padding:8px;'>", unsafe_allow_html=True)
-
-                                if "poster_url" in m and m["poster_url"]:
-                                    st.image(m["poster_url"], use_container_width=True)
-
-                                # judul truncated biar rapi
-                                st.markdown(
-                                    f"<div style='text-align:center; font-size:14px; font-weight:bold; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;'>{m.get('title','Untitled')}</div>",
-                                    unsafe_allow_html=True
-                                )
-
-                                # tombol detail
-                                if movie_id:
-                                    if st.button("Detail", key=f"liked_detail_{i}_{j}"):
-                                        st.session_state["selected_movie"] = movie_id
-                                        st.session_state["page"] = "movie_detail"
-                                        st.rerun()
-                                else:
-                                    st.markdown("<div style='color:yellow; text-align:center;'>⚠️ ID unavailable</div>", unsafe_allow_html=True)
-
-                                st.markdown("</div>", unsafe_allow_html=True)
-        else:
-            st.error("Failed to get liked movies.")
-    except Exception as e:
-        st.error(f"Error liked movies: {e}")
-
+    movies = st.session_state["liked_movies"]
+    if not movies:
+        st.info("You haven't liked any movies yet.")
+    else:
+        movie_grid(movies, "liked")
 
 
 # === ROUTING ===
-if st.session_state["page"] == "login":
-    login_page()
-elif st.session_state["page"] == "signup":
-    signup_page()
-elif st.session_state["page"] == "home":
-    if st.session_state["token"]:
-        home_page()
-    else:
-        st.session_state["page"] = "login"
-elif st.session_state["page"] == "movie_detail":
-    movie_detail_page()
-elif st.session_state["page"] == "recommend":
-    recommend_page()
-elif st.session_state["page"] == "liked_movies":
-    liked_movies_page()
+PUBLIC_PAGES = {"login": login_page, "signup": signup_page}
+PRIVATE_PAGES = {
+    "home": home_page,
+    "movie_detail": movie_detail_page,
+    "recommend": recommend_page,
+    "liked_movies": liked_movies_page,
+}
+
+page = st.session_state["page"]
+if page in PUBLIC_PAGES:
+    PUBLIC_PAGES[page]()
+elif page in PRIVATE_PAGES and st.session_state["token"]:
+    PRIVATE_PAGES[page]()
+else:
+    go("login")

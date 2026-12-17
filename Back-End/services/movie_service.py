@@ -1,32 +1,54 @@
-from db.connection import get_connection
+from database.connection import get_connection
+
+
+def _to_card(row):
+    return {"movieid": row[0], "title": row[1], "poster_url": row[2]}
+
+
+def get_random_movies(limit: int = 10):
+    with get_connection() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            "SELECT movieid, title, poster_url FROM movies ORDER BY RANDOM() LIMIT %s",
+            (limit,),
+        )
+        return [_to_card(r) for r in cursor.fetchall()]
+
 
 def get_movie_detail(movieid: int):
-    conn = get_connection()
-    cursor = conn.cursor()
+    with get_connection() as conn, conn.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT m.movieid, m.title, m.release_date, m.overview,
+                   m.original_language, m.poster_url,
+                   COALESCE(
+                       ARRAY_AGG(g.name ORDER BY g.name) FILTER (WHERE g.name IS NOT NULL),
+                       '{}'
+                   ) AS genres
+            FROM movies m
+            LEFT JOIN movie_genres mg ON m.movieid = mg.movieid
+            LEFT JOIN genres g ON mg.genreid = g.genreid
+            WHERE m.movieid = %s
+            GROUP BY m.movieid
+            """,
+            (movieid,),
+        )
+        row = cursor.fetchone()
 
-    cursor.execute("""
-        SELECT m.movieid, m.title, m.release_date, m.overview, 
-            m.original_language, m.poster_url,
-            g.name AS genre_name
-        FROM movies m
-        LEFT JOIN movie_genres mg ON m.movieid = mg.movieid
-        LEFT JOIN genres g ON mg.genreid = g.genreid
-        WHERE m.movieid = %s
-    """, (movieid,))
-    rows = cursor.fetchall()
-    conn.close()
-    
-    if not rows:
+    if not row:
         return None
 
-    movie = {
-        "movieid": rows[0][0],
-        "title": rows[0][1],
-        "release_date": rows[0][2],
-        "overview": rows[0][3],
-        "language": rows[0][4],
-        "poster_url": rows[0][5],
-        "genres": [r[6] for r in rows if r[6]]
+    return {
+        "movieid": row[0],
+        "title": row[1],
+        "release_date": row[2],
+        "overview": row[3],
+        "language": row[4],
+        "poster_url": row[5],
+        "genres": list(row[6]),
     }
-    return movie
 
+
+def get_genres():
+    with get_connection() as conn, conn.cursor() as cursor:
+        cursor.execute("SELECT genreid, name FROM genres ORDER BY name")
+        return [{"genreid": r[0], "name": r[1]} for r in cursor.fetchall()]
