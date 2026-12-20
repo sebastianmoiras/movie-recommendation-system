@@ -1,5 +1,6 @@
 import logging
 import os
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -7,10 +8,18 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from database.connection import close_pool
 from routes import login, movies, recommendation, signup
-from services.vector_service import get_collection, get_model
+from services.vector_service import build_embeddings, get_collection, get_model
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("notflix")
+
+
+def _rebuild_vectors():
+    try:
+        n = build_embeddings()
+        logger.info("Vector store rebuilt with %d movies", n)
+    except Exception:
+        logger.exception("Could not rebuild the vector store")
 
 
 @asynccontextmanager
@@ -19,10 +28,16 @@ async def lifespan(app: FastAPI):
     if os.getenv("PRELOAD_MODEL", "true").lower() == "true":
         get_model()
         count = get_collection().count()
-        if count == 0:
-            logger.warning("Vector store is empty: run `python init_vectors.py` to enable search")
-        else:
+        if count > 0:
             logger.info("Vector store ready with %d movies", count)
+        elif os.getenv("AUTO_BUILD_VECTORS", "true").lower() == "true":
+            # Hosts without a persistent disk (e.g. Hugging Face Spaces) lose .chroma_db on every
+            # restart. The movies live in the database, so rebuild the index from there, in the
+            # background so the API is up (and health checks pass) while it runs.
+            logger.warning("Vector store is empty: rebuilding it from the database in the background")
+            threading.Thread(target=_rebuild_vectors, name="build-vectors", daemon=True).start()
+        else:
+            logger.warning("Vector store is empty: run `python init_vectors.py` to enable search")
     yield
     close_pool()
 
