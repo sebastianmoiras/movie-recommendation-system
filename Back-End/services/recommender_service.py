@@ -330,17 +330,35 @@ def _fallback_preferred_genres(cursor, userid: int, limit: int = 10, exclude=Non
     return {"method": "random", "movies": _cards(cursor.fetchall())}
 
 
-def get_liked_movies(userid: int, limit: int = 50):
+RATED_SORTS = {
+    "rating_desc": "f.rating DESC, lower(m.title)",
+    "rating_asc": "f.rating ASC, lower(m.title)",
+    "title_asc": "lower(m.title) ASC, f.rating DESC",
+    "title_desc": "lower(m.title) DESC, f.rating DESC",
+}
+
+
+def get_rated_movies(userid: int, limit: int = 200, min_rating: int = 1, sort: str = "rating_desc"):
+    """Movies the user rated (at least min_rating), each with the user's rating."""
+    order_by = RATED_SORTS.get(sort, RATED_SORTS["rating_desc"])
     with get_connection() as conn, conn.cursor() as cursor:
         cursor.execute(
-            """
-            SELECT m.movieid, m.title, m.poster_url
+            f"""
+            SELECT m.movieid, m.title, m.poster_url, f.rating
             FROM feedback f
             JOIN movies m ON f.movieid = m.movieid
             WHERE f.userid = %s AND f.rating >= %s
-            ORDER BY f.rating DESC, m.title
+            ORDER BY {order_by}
             LIMIT %s
             """,
-            (userid, LIKED_MIN_RATING, limit),
+            (userid, min_rating, limit),
         )
-        return _cards(cursor.fetchall())
+        return [
+            {"movieid": r[0], "title": r[1], "poster_url": r[2], "rating": r[3]}
+            for r in cursor.fetchall()
+        ]
+
+
+def get_liked_movies(userid: int, limit: int = 50, sort: str = "rating_desc"):
+    """Movies the user rated 4 or 5."""
+    return get_rated_movies(userid, limit, min_rating=LIKED_MIN_RATING, sort=sort)

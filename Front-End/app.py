@@ -40,7 +40,7 @@ DEFAULT_STATE = {
     "search_query": "",
     "recommendations": None,
     "rec_strategy": "hybrid",
-    "liked_movies": None,
+    "rated_movies": None,
     "flash": None,
 }
 for key, value in DEFAULT_STATE.items():
@@ -112,7 +112,7 @@ def fetch_genres():
 
 def invalidate_user_data():
     st.session_state["recommendations"] = None
-    st.session_state["liked_movies"] = None
+    st.session_state["rated_movies"] = None
 
 
 def go(page, **state):
@@ -152,6 +152,8 @@ def movie_grid(movies, key_prefix):
                     f"white-space:nowrap; overflow:hidden; text-overflow:ellipsis;'>{title}</div>",
                     unsafe_allow_html=True,
                 )
+                if m.get("rating"):
+                    st.caption(f"⭐ {int(m['rating'])}/5")
                 if movie_id:
                     if st.button("Detail", key=f"{key_prefix}_{i + j}_{movie_id}", width="stretch"):
                         current = st.session_state["page"]
@@ -171,6 +173,8 @@ def sidebar_menu():
         go("home")
     if st.sidebar.button("⭐ My Recommendations", width="stretch"):
         go("recommend")
+    if st.sidebar.button("🎬 My Rated Movies", width="stretch"):
+        go("rated_movies")
     if st.sidebar.button("❤️ My Liked Movies", width="stretch"):
         go("liked_movies")
     if st.sidebar.button("🚪 Logout", width="stretch"):
@@ -447,25 +451,58 @@ def recommend_page():
         movie_grid(movies, "rec")
 
 
-# === LIKED MOVIES PAGE ===
+# === RATED / LIKED MOVIES PAGES ===
+SORT_OPTIONS = {
+    "Rating: high to low": (lambda m: (-m["rating"], m["title"].casefold())),
+    "Rating: low to high": (lambda m: (m["rating"], m["title"].casefold())),
+    "Title: A to Z": (lambda m: (m["title"].casefold(), -m["rating"])),
+    "Title: Z to A": None,  # reverse of A to Z, handled below
+}
+
+
+def load_rated_movies():
+    """All movies the user rated, fetched once and kept until the next rating."""
+    if st.session_state["rated_movies"] is None:
+        data = api("GET", "/rated-movies", auth=True, params={"limit": 500})
+        st.session_state["rated_movies"] = data.get("movies", [])
+    return st.session_state["rated_movies"]
+
+
+def sorted_movies(movies, key):
+    choice = st.selectbox("Sort by", list(SORT_OPTIONS), key=key)
+    if choice == "Title: Z to A":
+        return sorted(movies, key=lambda m: (m["title"].casefold(), m["rating"]), reverse=True)
+    return sorted(movies, key=SORT_OPTIONS[choice])
+
+
+def rated_movies_page():
+    sidebar_menu()
+    st.title("🎬 My Rated Movies")
+    try:
+        movies = load_rated_movies()
+    except ApiError as e:
+        st.error(f"Failed to get your rated movies: {e}")
+        return
+    if not movies:
+        st.info("You haven't rated any movies yet. Open a movie and give it 1 to 5 stars.")
+        return
+    st.caption(f"{len(movies)} movies rated.")
+    movie_grid(sorted_movies(movies, "sort_rated"), "rated")
+
+
 def liked_movies_page():
     sidebar_menu()
     st.title("❤️ My Liked Movies")
-    st.caption("Movies you rated 4 or 5.")
-
-    if st.session_state["liked_movies"] is None:
-        try:
-            data = api("GET", "/liked-movies", auth=True, params={"limit": 50})
-            st.session_state["liked_movies"] = data.get("movies", [])
-        except ApiError as e:
-            st.error(f"Failed to get liked movies: {e}")
-            return
-
-    movies = st.session_state["liked_movies"]
+    try:
+        movies = [m for m in load_rated_movies() if m["rating"] >= 4]
+    except ApiError as e:
+        st.error(f"Failed to get liked movies: {e}")
+        return
     if not movies:
         st.info("No liked movies yet. Rate a movie 4 or 5 to add it here.")
-    else:
-        movie_grid(movies, "liked")
+        return
+    st.caption(f"{len(movies)} movies you rated 4 or 5.")
+    movie_grid(sorted_movies(movies, "sort_liked"), "liked")
 
 
 # === ROUTING ===
@@ -474,6 +511,7 @@ PRIVATE_PAGES = {
     "home": home_page,
     "movie_detail": movie_detail_page,
     "recommend": recommend_page,
+    "rated_movies": rated_movies_page,
     "liked_movies": liked_movies_page,
 }
 
