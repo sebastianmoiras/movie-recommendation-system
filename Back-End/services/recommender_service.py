@@ -8,30 +8,30 @@ from services.vector_service import get_embeddings, nearest_movies
 
 logger = logging.getLogger(__name__)
 
-# Tuning knobs for user-based collaborative filtering
-SIMILARITY_THRESHOLD = 0.5   # minimum (adjusted) similarity for a neighbour to count
-TOP_K_NEIGHBORS = 20         # how many similar users are combined
-MIN_PREDICTED_SCORE = 3.5    # only recommend movies neighbours actually liked (1-5 scale)
-DEMOGRAPHIC_BONUS = 0.1      # added per matching gender / nationality / age (+-5 years)
+# setting collaborative filtering
+SIMILARITY_THRESHOLD = 0.5  # minimal similarity biar dianggap mirip
+TOP_K_NEIGHBORS = 20  # jumlah user mirip yang dipake
+MIN_PREDICTED_SCORE = 3.5  # cuma rekomendasiin yang prediksinya >= 3.5
+DEMOGRAPHIC_BONUS = 0.1  # bonus kalo gender / negara / umur (+-5 thn) sama
 
-# Content-based / hybrid
-NEUTRAL_SCORE = 3.0          # feedback scores above this pull the taste profile closer, below push it away
-CF_MIN_WEIGHT = 0.3          # collaborative share of the hybrid score with a single neighbour...
-CF_MAX_WEIGHT = 0.7          # ...growing to this once there are enough neighbours
-CF_FULL_NEIGHBOURS = 10      # neighbours needed to reach CF_MAX_WEIGHT
-CANDIDATE_FACTOR = 3         # each method proposes limit * this candidates before blending
+# content-based / hybrid
+NEUTRAL_SCORE = 3.0  # rating di atas 3 narik profil, di bawah 3 ngedorong
+CF_MIN_WEIGHT = 0.3  # bobot CF minimal di hybrid
+CF_MAX_WEIGHT = 0.7  # bobot CF maksimal
+CF_FULL_NEIGHBOURS = 10  # butuh segini user mirip buat bobot maksimal
+CANDIDATE_FACTOR = 3  # kandidat per metode = limit x ini
 
 STRATEGIES = ("hybrid", "collaborative", "content", "genre")
 
 
-# 1. Add / update feedback
-LIKED_MIN_RATING = 4  # a rating of 4 or 5 counts as liked
+# 1. Tambah / Update Feedback
+LIKED_MIN_RATING = 4  # rating 4-5 = liked
 
 
 def add_feedback(userid: int, movieid: int, rating: int):
     if rating < 1 or rating > 5:
         return {"success": False, "message": "Rating must be between 1 and 5"}
-    # Kept in sync with the rating so the column stays meaningful for old queries
+    # kolom liked ikut rating biar konsisten
     liked = rating >= LIKED_MIN_RATING
 
     with get_connection() as conn, conn.cursor() as cursor:
@@ -59,7 +59,7 @@ def add_feedback(userid: int, movieid: int, rating: int):
     return {"success": True, "message": "Feedback saved!"}
 
 
-# 2. The score of a movie is simply the user's rating (1-5)
+# 2. Skor = rating (1-5)
 def compute_scores(df: pd.DataFrame) -> pd.Series:
     return df["rating"].astype(float)
 
@@ -68,21 +68,13 @@ def _cards(rows):
     return [{"movieid": r[0], "title": r[1], "poster_url": r[2]} for r in rows]
 
 
-# 3. Recommendation entry point
+# 3. Rekomendasi
 def get_recommendation(
     userid: int,
     limit: int = 10,
     strategy: str = "hybrid",
     threshold: float = SIMILARITY_THRESHOLD,
 ):
-    """
-    strategy:
-      hybrid        collaborative + content-based, blended (default)
-      collaborative user-based CF with demographic bonus
-      content       movies closest to the user's taste profile (embeddings)
-      genre         random unseen movies from the preferred genres
-    Any strategy fills up remaining slots from the preferred genres.
-    """
     if strategy not in STRATEGIES:
         raise ValueError(f"Unknown strategy {strategy!r}, use one of {STRATEGIES}")
 
@@ -99,7 +91,7 @@ def get_recommendation(
             cb_scores = _content_scores(feedback, n_candidates)
 
         if strategy == "collaborative":
-            ranked = cf_scores  # already ranked by predicted score, then support
+            ranked = cf_scores  # udah urut dari prediksi tertinggi
             used = ["collaborative"] if not ranked.empty else []
         elif strategy == "content":
             ranked = cb_scores.sort_values(ascending=False)
@@ -125,7 +117,6 @@ def get_recommendation(
 
 
 def _user_feedback(cursor, userid):
-    """This user's feedback scores, indexed by movieid."""
     cursor.execute("SELECT movieid, rating, liked FROM feedback WHERE userid = %s", (userid,))
     df = pd.DataFrame.from_records(cursor.fetchall(), columns=["movieid", "rating", "liked"])
     if df.empty:
@@ -144,7 +135,7 @@ def _cards_in_order(cursor, movieids):
 
 
 def _unique_titles(movies):
-    # The catalogue has a few movies listed twice (same title, different ids)
+    # ada beberapa film dobel (judul sama, id beda)
     seen, out = set(), []
     for m in movies:
         key = (m.get("title") or "").strip().lower()
@@ -155,7 +146,7 @@ def _unique_titles(movies):
     return out
 
 
-# 4. Hybrid: blend both normalised scores, trusting CF more as it finds more neighbours
+# 4. Hybrid (CF + content-based)
 def _blend(cf_scores: pd.Series, cb_scores: pd.Series, n_neighbours: int):
     if cf_scores.empty and cb_scores.empty:
         return pd.Series(dtype=float), []
@@ -165,9 +156,8 @@ def _blend(cf_scores: pd.Series, cb_scores: pd.Series, n_neighbours: int):
         return cf_scores, ["collaborative"]
 
     w_cf = CF_MIN_WEIGHT + (CF_MAX_WEIGHT - CF_MIN_WEIGHT) * min(1.0, n_neighbours / CF_FULL_NEIGHBOURS)
-    cf_norm = ((cf_scores - 1) / 4).clip(0, 1)   # predicted 1-5 -> 0-1
-    # Cosine similarities of the candidates sit in a narrow band (e.g. 0.45-0.6):
-    # stretch them to 0-1 so they compare fairly with the CF scores.
+    cf_norm = ((cf_scores - 1) / 4).clip(0, 1)  # 1-5 jadi 0-1
+    # similarity kandidat mepet (0.45-0.6), di-stretch ke 0-1 biar adil sama CF
     span = cb_scores.max() - cb_scores.min()
     cb_norm = (cb_scores - cb_scores.min()) / span if span > 0 else cb_scores * 0 + 1
     combined = pd.concat([cf_norm.rename("cf"), cb_norm.rename("cb")], axis=1).fillna(0)
@@ -175,16 +165,11 @@ def _blend(cf_scores: pd.Series, cb_scores: pd.Series, n_neighbours: int):
     return score.sort_values(ascending=False, kind="stable"), ["hybrid(collaborative+content-based)"]
 
 
-# 5. Content-based: weighted average of the embeddings of rated movies (Rocchio-style)
+# 5. Content-Based (profil dari embedding film yang dirating)
 def _content_scores(feedback: pd.Series, n: int) -> pd.Series:
-    """
-    Similarity of candidate movies to the user's taste profile, indexed by movieid.
-
-    Movies scored above NEUTRAL_SCORE pull the profile towards them, those below push it away.
-    """
     weights = feedback - NEUTRAL_SCORE
     if not (weights > 0).any():
-        return pd.Series(dtype=float)  # nothing liked yet: no direction to go in
+        return pd.Series(dtype=float)  # belum ada yang disukain
 
     try:
         embeddings = get_embeddings(weights[weights != 0].index.tolist())
@@ -203,13 +188,11 @@ def _content_scores(feedback: pd.Series, n: int) -> pd.Series:
     return pd.Series({m: sim for m, _, _, sim in neighbours}, dtype=float)
 
 
-# 6. Collaborative: user-based CF (+ demographic bonus)
+# 6. Collaborative Filtering (User-Based)
 def _collaborative_scores(cursor, userid, threshold=SIMILARITY_THRESHOLD):
-    """Predicted scores (1-5) of unseen movies, indexed by movieid, and the neighbour count."""
     empty = pd.Series(dtype=float), 0
 
-    # Only load feedback from users who rated at least one movie in common with
-    # this user: everyone else has cosine similarity 0 anyway.
+    # ambil user yang pernah rating film yang sama aja
     cursor.execute(
         """
         SELECT f.userid, f.movieid, f.rating, f.liked
@@ -233,14 +216,14 @@ def _collaborative_scores(cursor, userid, threshold=SIMILARITY_THRESHOLD):
     if userid not in matrix.index or len(matrix.index) < 2:
         return empty
 
-    # Cosine similarity of the target user against everyone (one row, not the full N x N matrix)
+    # cosine similarity antar user
     values = matrix.to_numpy(dtype=float)
     target = matrix.loc[userid].to_numpy(dtype=float)
     norms = np.linalg.norm(values, axis=1) * np.linalg.norm(target)
     sims = np.divide(values @ target, norms, out=np.zeros(len(values)), where=norms > 0)
     sim = pd.Series(sims, index=matrix.index).drop(userid)
 
-    # Demographic bonus, vectorised
+    # adjust similarity pakai metadata
     cursor.execute(
         "SELECT userid, gender, age, nationality FROM users WHERE userid = ANY(%s)",
         (matrix.index.tolist(),),
@@ -257,15 +240,14 @@ def _collaborative_scores(cursor, userid, threshold=SIMILARITY_THRESHOLD):
             + (others["nationality"] == me["nationality"]).astype(float)
             + ((others["age"] - me["age"]).abs() <= 5).astype(float)
         ) * DEMOGRAPHIC_BONUS
-        # Bonus only for users who already share some taste
+        # bonus cuma buat yang emang udah mirip
         sim = sim + bonus.where(sim > 0, 0)
 
     neighbours = sim[sim >= threshold].nlargest(TOP_K_NEIGHBORS)
     if neighbours.empty:
         return empty
 
-    # Predicted score = similarity-weighted average of neighbour scores,
-    # only over movies the target user has not rated yet.
+    # prediksi skor = rata-rata rating user mirip (dibobot similarity)
     seen = matrix.columns[matrix.loc[userid] > 0]
     neigh_scores = matrix.loc[neighbours.index].drop(columns=seen)
     rated_mask = (neigh_scores > 0).astype(float)
@@ -286,7 +268,7 @@ def _collaborative_scores(cursor, userid, threshold=SIMILARITY_THRESHOLD):
     return candidates["pred"].rename(index=int), len(neighbours)
 
 
-# 7. Fallback: preferred genres (excluding movies already rated)
+# 7. Fallback ke Preferred Genres
 def _fallback_preferred_genres(cursor, userid: int, limit: int = 10, exclude=None):
     exclude = list(exclude or [])
 
@@ -339,7 +321,6 @@ RATED_SORTS = {
 
 
 def get_rated_movies(userid: int, limit: int = 200, min_rating: int = 1, sort: str = "rating_desc"):
-    """Movies the user rated (at least min_rating), each with the user's rating."""
     order_by = RATED_SORTS.get(sort, RATED_SORTS["rating_desc"])
     with get_connection() as conn, conn.cursor() as cursor:
         cursor.execute(
@@ -360,5 +341,4 @@ def get_rated_movies(userid: int, limit: int = 200, min_rating: int = 1, sort: s
 
 
 def get_liked_movies(userid: int, limit: int = 50, sort: str = "rating_desc"):
-    """Movies the user rated 4 or 5."""
     return get_rated_movies(userid, limit, min_rating=LIKED_MIN_RATING, sort=sort)

@@ -1,12 +1,9 @@
 """
-Create the database tables and fill movies / genres / movie_genres from data.csv.
+Bikin tabel + isi movies / genres dari data.csv.
 
-Usage (from the Back-End folder, with DATABASE_URL set in .env):
-    python load_data.py                 # uses ../data.csv
+    python load_data.py                 # pake ../data.csv
     python load_data.py path/to/data.csv
-    python load_data.py --reset         # wipe movies + genres (and their feedback) first
-
-User tables (users, user_genres, feedback) are created empty; they fill up as people sign up.
+    python load_data.py --reset         # hapus movies + genres dulu (feedback ikut kehapus)
 """
 import argparse
 import csv
@@ -25,7 +22,7 @@ DEFAULT_CSV = HERE.parent / "data.csv"
 
 
 def _decode(raw: bytes) -> str:
-    # The file mixes encodings: decode each line on its own, UTF-8 first.
+    # encoding filenya campur, decode per baris (utf-8 dulu)
     lines = []
     for line in raw.splitlines():
         for enc in ("utf-8", "cp1252", "latin-1"):
@@ -46,14 +43,13 @@ def _parse_date(value: str):
 
 def read_movies(csv_path: Path):
     text = _decode(csv_path.read_bytes())
-    # QUOTE_NONE: fields are separated by "|" and are never quoted, but some
-    # titles start with a double quote, which would otherwise swallow the line.
+    # QUOTE_NONE soalnya ada judul yang diawali tanda kutip
     reader = csv.DictReader(io.StringIO(text), delimiter="|", quoting=csv.QUOTE_NONE)
 
     movies, skipped = [], 0
     for row in reader:
         title = (row.get("Title") or "").strip()
-        if not title or None in row:  # missing title or too many columns
+        if not title or None in row:  # judul kosong / kolom kebanyakan
             skipped += 1
             continue
         genres = [g.strip() for g in (row.get("Genre") or "").split(",") if g.strip()]
@@ -64,7 +60,7 @@ def read_movies(csv_path: Path):
                 "overview": (row.get("Overview") or "").strip() or None,
                 "original_language": (row.get("Original_Language") or "").strip() or None,
                 "poster_url": (row.get("Poster_Url") or "").strip() or None,
-                "genres": list(dict.fromkeys(genres)),  # drop duplicates, keep order
+                "genres": list(dict.fromkeys(genres)),  # hapus duplikat
             }
         )
     return movies, skipped

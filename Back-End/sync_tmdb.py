@@ -1,14 +1,9 @@
 """
-Pull fresh movies from TMDB into the database and the vector store.
+Ambil film terbaru dari TMDB ke database + embedding.
 
-Usage (from the Back-End folder, with DATABASE_URL and TMDB_API_KEY in .env):
-    python sync_tmdb.py                                  # all lists, 5 pages (100 movies) each
+    python sync_tmdb.py                                  # semua list, 5 page (100 film) per list
     python sync_tmdb.py --lists trending now_playing --pages 2
-    python sync_tmdb.py --no-embed                       # database only, embed later
-
-New movies are inserted, known ones (also those from data.csv) are updated with the
-latest overview, poster, rating and popularity. Run it daily, e.g. with cron or a
-scheduled GitHub Action, to keep the catalogue current.
+    python sync_tmdb.py --no-embed                       # database doang, embed nanti
 """
 import argparse
 import logging
@@ -37,7 +32,7 @@ def main():
 
     try:
         with get_connection() as conn, conn.cursor() as cursor:
-            cursor.execute(SCHEMA_FILE.read_text(encoding="utf-8"))  # adds the TMDB columns if missing
+            cursor.execute(SCHEMA_FILE.read_text(encoding="utf-8"))  # tambah kolom tmdb kalo belum ada
 
         movies = []
         for name in args.lists:

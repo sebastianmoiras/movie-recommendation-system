@@ -7,12 +7,12 @@ from dotenv import load_dotenv
 
 load_dotenv()
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8000").rstrip("/")
-REQUEST_TIMEOUT = 30  # seconds (search can be slow on a cold start)
+REQUEST_TIMEOUT = 30  # detik
 COLS_PER_ROW = 5
 
 st.set_page_config(page_title="Notflix", page_icon="🎬", layout="wide")
 
-# Used only if the backend /genres endpoint is unavailable
+# cadangan kalo /genres error
 FALLBACK_GENRES = [
     (1, "Action"), (2, "Adventure"), (3, "Animation"), (4, "Comedy"),
     (5, "Crime"), (6, "Documentary"), (7, "Drama"), (8, "Family"),
@@ -21,12 +21,12 @@ FALLBACK_GENRES = [
     (16, "Thriller"), (17, "TV Movie"), (18, "War"), (19, "Western"),
 ]
 
-# Recommendation strategies offered by the backend /recommend endpoint
+# pilihan strategi rekomendasi
 STRATEGIES = {
-    "hybrid": "✨ Hybrid (similar users + similar movies)",
-    "collaborative": "👥 Collaborative (users like you)",
-    "content": "🎞️ Content-based (like what you rated)",
-    "genre": "🎭 Your favourite genres",
+    "hybrid": "✨ Hybrid",
+    "collaborative": "👥 Collaborative",
+    "content": "🎞️ Content-based",
+    "genre": "🎭 Favorite genres",
 }
 
 DEFAULT_STATE = {
@@ -50,7 +50,6 @@ for key, value in DEFAULT_STATE.items():
 # === API HELPERS ===
 @st.cache_resource
 def _http():
-    # One shared session re-uses TCP/TLS connections to the backend
     return requests.Session()
 
 
@@ -64,7 +63,7 @@ def _error_message(res):
     except ValueError:
         return f"Server error (status {res.status_code})"
     detail = data.get("detail") if isinstance(data, dict) else None
-    if isinstance(detail, list):  # FastAPI validation errors
+    if isinstance(detail, list):  # error validasi fastapi
         return "; ".join(
             str(d.get("msg", d)).removeprefix("Value error, ") for d in detail
         )
@@ -72,7 +71,6 @@ def _error_message(res):
 
 
 def api(method, path, auth=False, **kwargs):
-    """Call the backend and return the parsed JSON, or raise ApiError with a readable message."""
     headers = kwargs.pop("headers", {})
     if auth:
         headers["Authorization"] = f"Bearer {st.session_state['token']}"
@@ -84,7 +82,7 @@ def api(method, path, auth=False, **kwargs):
         raise ApiError(f"Cannot reach the server: {e}")
 
     if res.status_code == 401 and auth:
-        # Token expired or invalid: send the user back to login
+        # token expired, balik ke login
         logout("Your session has expired, please login again.")
     if not res.ok:
         raise ApiError(_error_message(res))
@@ -93,7 +91,7 @@ def api(method, path, auth=False, **kwargs):
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def fetch_movie_detail(movie_id):
-    # Movie details are public and rarely change, so cache them for everyone
+    # detail film jarang berubah, di-cache
     return api("GET", f"/movies/{movie_id}")
 
 
@@ -157,7 +155,7 @@ def movie_grid(movies, key_prefix):
                 if movie_id:
                     if st.button("Detail", key=f"{key_prefix}_{i + j}_{movie_id}", width="stretch"):
                         current = st.session_state["page"]
-                        # From "More like this", Back should still return to the list page
+                        # dari "more like this", back tetep ke halaman list
                         back = st.session_state.get("previous_page", "home") if current == "movie_detail" else current
                         go("movie_detail", selected_movie=movie_id, previous_page=back)
                 else:
@@ -263,7 +261,6 @@ def signup_page():
                     },
                 )
                 if data.get("success"):
-                    # Shown on the login page after the rerun
                     go("login", flash=("success", "Signup successful, please login!"))
                 else:
                     st.error(data.get("message", "Signup failed"))
@@ -276,7 +273,7 @@ def signup_page():
 
 # === HOME PAGE ===
 def clear_search():
-    # Runs as a button callback, i.e. before the widgets are drawn, so the box may be reset
+    # callback tombol, jalan sebelum widget digambar
     st.session_state["search_results"] = None
     st.session_state["search_query"] = ""
     st.session_state["search_box"] = ""
@@ -287,9 +284,7 @@ def home_page():
     st.markdown(f"### 👋 Hello, {html.escape(st.session_state.get('user_name', 'User'))}")
 
     st.subheader("🔎 Search Movies")
-    # Keyed widget (not value=...): a changing value= recreates the widget, which
-    # replaced newly typed text with the previous query. Restored when coming back
-    # to this page, because Streamlit drops widget state on other pages.
+    # pake key, bukan value=, biar ketikan ga ketimpa query lama
     if "search_box" not in st.session_state:
         st.session_state["search_box"] = st.session_state["search_query"]
     with st.form("search_form", border=False):
@@ -375,7 +370,7 @@ def movie_detail_page():
         with st.form(f"feedback_{movie_id}"):
             rating = st.slider(
                 "Rating (1-5)", 1, 5, 3,
-                help="1 = hated it, 3 = it was okay, 5 = loved it. A 4 or 5 adds it to your liked movies.",
+                help="4 or 5 = goes to your liked movies",
             )
             submitted = st.form_submit_button("Submit Rating", type="primary")
 
@@ -386,7 +381,7 @@ def movie_detail_page():
                     params={"movieid": movie_id, "rating": rating},
                 )
                 if data.get("success"):
-                    invalidate_user_data()  # recommendations / liked list depend on feedback
+                    invalidate_user_data()
                     st.success("Rating saved!")
                 else:
                     st.error(data.get("message", "Failed to save feedback"))
@@ -414,9 +409,7 @@ def recommend_page():
     if c2.button("🔄 Refresh", width="stretch"):
         st.session_state["recommendations"] = None
 
-    # The widget keeps its own state under a key. Passing a changing index= instead makes
-    # Streamlit treat it as a new widget on every change, which swallows the next click.
-    # Streamlit drops widget state when the page is left, so restore it from rec_strategy.
+    # pake key biar klik ga ilang, state dibalikin dari rec_strategy
     if "rec_strategy_widget" not in st.session_state:
         st.session_state["rec_strategy_widget"] = st.session_state["rec_strategy"]
     strategy = st.radio(
@@ -431,7 +424,7 @@ def recommend_page():
     cached = st.session_state["recommendations"]
     if cached is None or cached.get("strategy") != strategy:
         try:
-            with st.spinner("Finding movies for you..."):
+            with st.spinner("Loading..."):
                 st.session_state["recommendations"] = api(
                     "GET", "/recommend", auth=True, params={"limit": 10, "strategy": strategy}
                 )
@@ -443,25 +436,23 @@ def recommend_page():
     st.caption(f"Used: {data.get('method', '-')}")
     movies = data.get("movies", [])
     if strategy in ("collaborative", "content") and "preferred-genres" in data.get("method", ""):
-        st.info("Rate and like a few movies to get more personal picks: "
-                "for now the list is filled from your favourite genres.")
+        st.info("Not enough ratings yet, showing movies from your favorite genres. Rate a few more!")
     if not movies:
         st.info("No recommendation for now.")
     else:
         movie_grid(movies, "rec")
 
 
-# === RATED / LIKED MOVIES PAGES ===
+# === RATED & LIKED MOVIES PAGE ===
 SORT_OPTIONS = {
     "Rating: high to low": (lambda m: (-m["rating"], m["title"].casefold())),
     "Rating: low to high": (lambda m: (m["rating"], m["title"].casefold())),
     "Title: A to Z": (lambda m: (m["title"].casefold(), -m["rating"])),
-    "Title: Z to A": None,  # reverse of A to Z, handled below
+    "Title: Z to A": None,  # dibalik di bawah
 }
 
 
 def load_rated_movies():
-    """All movies the user rated, fetched once and kept until the next rating."""
     if st.session_state["rated_movies"] is None:
         data = api("GET", "/rated-movies", auth=True, params={"limit": 500})
         st.session_state["rated_movies"] = data.get("movies", [])
@@ -481,12 +472,12 @@ def rated_movies_page():
     try:
         movies = load_rated_movies()
     except ApiError as e:
-        st.error(f"Failed to get your rated movies: {e}")
+        st.error(f"Failed to get rated movies: {e}")
         return
     if not movies:
-        st.info("You haven't rated any movies yet. Open a movie and give it 1 to 5 stars.")
+        st.info("No rated movies yet.")
         return
-    st.caption(f"{len(movies)} movies rated.")
+    st.caption(f"{len(movies)} movies")
     movie_grid(sorted_movies(movies, "sort_rated"), "rated")
 
 
@@ -499,9 +490,9 @@ def liked_movies_page():
         st.error(f"Failed to get liked movies: {e}")
         return
     if not movies:
-        st.info("No liked movies yet. Rate a movie 4 or 5 to add it here.")
+        st.info("No liked movies yet. Rate a movie 4 or 5 to put it here.")
         return
-    st.caption(f"{len(movies)} movies you rated 4 or 5.")
+    st.caption(f"{len(movies)} movies (rated 4-5)")
     movie_grid(sorted_movies(movies, "sort_liked"), "liked")
 
 

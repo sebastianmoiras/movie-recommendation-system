@@ -20,7 +20,6 @@ _pool_lock = threading.Lock()
 
 
 def _get_pool() -> ThreadedConnectionPool:
-    """Lazily create one shared pool (opening a new SSL connection per request is slow)."""
     global _pool
     if _pool is None:
         with _pool_lock:
@@ -35,12 +34,6 @@ def _get_pool() -> ThreadedConnectionPool:
 
 @contextmanager
 def get_connection():
-    """
-    Borrow a connection from the pool.
-
-    Commits when the block finishes, rolls back on error, and always returns
-    the connection to the pool, so no connection leaks on early returns or exceptions.
-    """
     pool = _get_pool()
     conn = pool.getconn()
     broken = False
@@ -54,7 +47,7 @@ def get_connection():
             broken = True
         raise
     finally:
-        # Drop connections the server already closed (e.g. idle timeout on Supabase)
+        # buang koneksi yang udah ditutup supabase (idle timeout)
         pool.putconn(conn, close=broken or bool(conn.closed))
 
 

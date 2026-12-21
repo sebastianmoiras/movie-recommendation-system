@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 SECRET_KEY = os.getenv("SECRET_KEY")
 if not SECRET_KEY:
-    # Never fall back to a hard-coded, publicly known key: anyone could forge tokens.
+    # jangan pake key default, nanti token bisa dipalsuin
     SECRET_KEY = secrets.token_urlsafe(48)
     logger.warning("SECRET_KEY is not set; using a random key (tokens reset on restart).")
 

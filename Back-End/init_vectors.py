@@ -1,8 +1,8 @@
 """
-Embed movies into the movie_embeddings table (pgvector) with OpenAI.
+Embed film ke tabel movie_embeddings (pgvector).
 
-    python init_vectors.py          # only movies without an embedding yet
-    python init_vectors.py --all    # re-embed every movie (e.g. after changing the model)
+    python init_vectors.py          # cuma film yang belum ada embedding
+    python init_vectors.py --all    # embed ulang semua (misal abis ganti model)
 """
 import argparse
 import logging

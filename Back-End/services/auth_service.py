@@ -4,8 +4,7 @@ from psycopg2 import errors
 from database.connection import get_connection
 from services.jwt_service import create_token
 
-# Used when the email does not exist so login takes the same time either way
-# (prevents finding registered emails by timing).
+# dipake kalo email ga ada, biar waktu login sama aja (ga bisa ditebak dari timing)
 _DUMMY_HASH = bcrypt.hashpw(b"dummy-password", bcrypt.gensalt()).decode("utf-8")
 
 
@@ -39,7 +38,7 @@ def signup_user(name, email, password, age, nationality, gender, preferred_genre
                 [(userid, gid) for gid in preferred_genres],
             )
     except errors.UniqueViolation:
-        # Two signups with the same email at the same moment
+        # 2 signup barengan pake email yang sama
         return {"success": False, "message": "Email already existed"}
 
     return {"success": True, "message": "User created!"}
@@ -55,7 +54,7 @@ def login_user(email: str, password: str):
     password_hash = row[2] if row else _DUMMY_HASH
     password_ok = bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
 
-    # Same message for both cases so nobody can probe which emails are registered
+    # pesan sama biar ga ketauan email mana yang terdaftar
     if not row or not password_ok:
         return {"success": False, "message": "Invalid email or password"}
 

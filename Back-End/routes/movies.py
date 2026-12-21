@@ -13,7 +13,6 @@ router = APIRouter(tags=["movies"])
 
 @router.get("/movies")
 def get_movies(limit: int = Query(10, ge=1, le=50)):
-    """Random movies for the home page."""
     return get_random_movies(limit)
 
 
@@ -22,19 +21,13 @@ def search_movies(
     query: str = Query(..., min_length=1, max_length=200),
     limit: int = Query(10, ge=1, le=50),
 ):
-    """
-    Semantic search over title, genres and overview (embeddings).
-
-    With TMDB_API_KEY set, movies whose title matches the query are also looked up on
-    TMDB, stored locally (so they can be rated and recommended) and listed first.
-    """
     results = search_by_embedding(query, n_results=limit)
     if not tmdb_service.is_enabled():
         return results
 
     try:
         live = tmdb_service.search_and_import(query, limit=min(limit, 5))
-    except Exception as e:  # TMDB being down must not break search
+    except Exception as e:  # kalo tmdb down search tetep jalan
         logger.warning("TMDB search failed: %s", e)
         return results
 
@@ -64,5 +57,4 @@ def movie_detail(movieid: int):
 
 @router.get("/movies/{movieid}/similar")
 def movie_similar(movieid: int, limit: int = Query(10, ge=1, le=50)):
-    """Content-based: movies with the closest title, genres and overview embeddings."""
     return similar_movies(movieid, n_results=limit)

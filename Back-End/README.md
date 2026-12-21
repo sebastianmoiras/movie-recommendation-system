@@ -1,11 +1,9 @@
 # Notflix API
 
-FastAPI backend of [Notflix](https://github.com/sebastianmoiras/movie-recommendation-system),
-a movie recommender (collaborative, content-based and hybrid filtering, semantic search).
+Backend [Notflix](https://github.com/sebastianmoiras/movie-recommendation-system), deploy di Vercel (region `fra1`).
 
-Deployed on Vercel (this folder is the project root, region `fra1` next to the database).
-Environment variables: `DATABASE_URL` (Supabase transaction pooler, port 6543), `SECRET_KEY`,
-`OPENAI_API_KEY`, `TMDB_API_KEY` (optional), `DB_POOL_MIN=0`, `DB_POOL_MAX=3`.
-Movie embeddings live in the `movie_embeddings` table (pgvector); fill it once with `python init_vectors.py`.
+Env: `DATABASE_URL` (supabase transaction pooler, 6543), `SECRET_KEY`, `OPENAI_API_KEY`, `TMDB_API_KEY`, `DB_POOL_MIN=0`, `DB_POOL_MAX=3`.
 
-Interactive API docs: `/docs`.
+Embedding film ada di tabel `movie_embeddings`, isi sekali pake `python init_vectors.py`.
+
+Docs: `/docs`

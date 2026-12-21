@@ -6,7 +6,7 @@ EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 
 
 def _check_bcrypt_length(password: str) -> str:
-    # bcrypt only uses the first 72 bytes (newer versions raise an error instead)
+    # bcrypt cuma baca 72 byte pertama
     if len(password.encode("utf-8")) > 72:
         raise ValueError("Password must be at most 72 bytes")
     return password
@@ -64,7 +64,7 @@ class SignupRequest(BaseModel):
     @field_validator("preferred_genres")
     @classmethod
     def unique_genres(cls, v: List[int]) -> List[int]:
-        v = list(dict.fromkeys(v))  # dedupe, keep order
+        v = list(dict.fromkeys(v))  # hapus duplikat
         if len(v) < 3:
             raise ValueError("Pick at least 3 different genres")
         return v

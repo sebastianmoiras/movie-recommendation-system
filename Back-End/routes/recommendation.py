@@ -16,7 +16,6 @@ def feedback(
     rating: int = Query(..., ge=1, le=5),
     current_user: dict = Depends(get_current_user),
 ):
-    """Rate a movie from 1 to 5. Ratings of 4 or 5 count as liked."""
     return add_feedback(current_user["userid"], movieid, rating)
 
 
@@ -40,7 +39,6 @@ def liked_movies(
     sort: SortOrder = "rating_desc",
     current_user: dict = Depends(get_current_user),
 ):
-    """Movies the user rated 4 or 5."""
     return {"movies": get_liked_movies(current_user["userid"], limit, sort=sort)}
 
 
@@ -50,5 +48,4 @@ def rated_movies(
     sort: SortOrder = "rating_desc",
     current_user: dict = Depends(get_current_user),
 ):
-    """Every movie the user rated, with their rating."""
     return {"movies": get_rated_movies(current_user["userid"], limit, sort=sort)}

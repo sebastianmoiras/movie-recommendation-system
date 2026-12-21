@@ -1,21 +1,16 @@
-# Monthly TMDB sync: pulls trending / now playing / popular / top rated movies into
-# the Supabase database and embeds the new or changed ones (OpenAI -> pgvector).
-#
-# Repository secrets (Settings -> Secrets and variables -> Actions):
-#   DATABASE_URL     Supabase movierecsys connection string
-#   TMDB_API_KEY     TMDB v3 key or v4 read access token
-#   OPENAI_API_KEY   for the embeddings
+# sync film dari tmdb tiap tanggal 1, sekalian embed film barunya
+# secrets: DATABASE_URL, TMDB_API_KEY, OPENAI_API_KEY
 
 name: Monthly TMDB sync
 
 on:
   schedule:
-    - cron: "0 3 1 * *" # 1st of every month, 03:00 UTC
+    - cron: "0 3 1 * *" # tanggal 1, jam 10 pagi WIB
   workflow_dispatch:
 
 permissions:
   contents: read
-  actions: write # to keep this schedule enabled (see the last step)
+  actions: write
 
 jobs:
   sync:
@@ -41,8 +36,7 @@ jobs:
       - name: Embed any movie still missing an embedding
         run: python init_vectors.py
 
-      # GitHub disables scheduled workflows in public repos after 60 days without
-      # activity. Re-enabling the workflow through the API resets that timer.
+      # github matiin schedule kalo repo 60 hari ga ada aktivitas, ini biar tetep nyala
       - name: Keep this schedule enabled
         if: always()
         working-directory: .

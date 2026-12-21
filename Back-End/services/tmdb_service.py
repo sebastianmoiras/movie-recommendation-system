@@ -1,10 +1,3 @@
-"""
-TMDB (The Movie Database) client and importer.
-
-Movies from TMDB are stored in our own tables (keyed by movies.tmdb_id) and embedded
-into pgvector, so the recommenders keep working on stable local ids.
-Needs TMDB_API_KEY: a v3 API key or a v4 "API Read Access Token" (starts with "eyJ").
-"""
 import logging
 import os
 import re
@@ -61,9 +54,9 @@ def _get(path: str, **params):
         raise TMDBError("TMDB_API_KEY is not set")
 
     headers = {}
-    if key.startswith("eyJ"):  # v4 read access token
+    if key.startswith("eyJ"):  # token v4
         headers["Authorization"] = f"Bearer {key}"
-    else:  # v3 API key
+    else:  # api key v3
         params["api_key"] = key
     params.setdefault("language", LANGUAGE)
 
@@ -71,7 +64,7 @@ def _get(path: str, **params):
         try:
             res = _session().get(f"{API_BASE}{path}", params=params, headers=headers, timeout=TIMEOUT)
         except requests.RequestException as e:
-            # Not str(e): it can contain the full URL, including the api_key
+            # jangan str(e), isinya bisa ada api key
             raise TMDBError(f"TMDB request {path} failed ({type(e).__name__})") from None
 
         if res.status_code == 429 and attempt < MAX_RETRIES - 1:
@@ -88,7 +81,6 @@ def _get(path: str, **params):
 
 @lru_cache(maxsize=1)
 def genre_names() -> dict:
-    """TMDB genre id -> name (the names match the genres imported from data.csv)."""
     return {g["id"]: g["name"] for g in _get("/genre/movie/list")["genres"]}
 
 
@@ -100,7 +92,6 @@ def _parse_date(value):
 
 
 def _to_movie(item: dict):
-    """A TMDB movie result as a row for our tables, or None if it should be skipped."""
     title = (item.get("title") or "").strip()
     if item.get("adult") or not title or not item.get("id"):
         return None
@@ -120,7 +111,6 @@ def _to_movie(item: dict):
 
 
 def fetch_list(name: str, pages: int = 1):
-    """Movies from one TMDB list (popular, now_playing, top_rated, upcoming, trending)."""
     path = LISTS[name]
     movies = []
     for page in range(1, pages + 1):
@@ -136,7 +126,6 @@ def _normalize(text: str) -> str:
 
 
 def search_titles(query: str, limit: int = 5):
-    """TMDB title search, keeping only results whose title really matches the query."""
     q = _normalize(query)
     if not q:
         return []
@@ -152,12 +141,6 @@ def search_titles(query: str, limit: int = 5):
 
 
 def import_movies(movies, embed: bool = True):
-    """
-    Insert or update TMDB movies in our tables and return {tmdb_id: movieid}.
-
-    Movies that came from data.csv (no tmdb_id yet) are matched by title + release
-    date and updated in place, so they are not duplicated and keep their feedback.
-    """
     unique = {}
     for m in movies:
         unique.setdefault(m["tmdb_id"], m)
@@ -225,11 +208,11 @@ def import_movies(movies, embed: bool = True):
             )
             by_tmdb.update(dict(rows))
             missing = [v[0] for v in inserts if v[0] not in by_tmdb]
-            if missing:  # inserted at the same moment by another request
+            if missing:  # keburu di-insert request lain
                 cur.execute("SELECT tmdb_id, movieid FROM movies WHERE tmdb_id = ANY(%s)", (missing,))
                 by_tmdb.update(dict(cur.fetchall()))
 
-        # Genres: make sure every name exists, then replace each movie's genre links
+        # genre: insert yang belum ada, terus update relasinya
         names = sorted({g for m in movies for g in m["genres"]})
         genre_ids = {}
         if names:
@@ -265,7 +248,6 @@ def import_movies(movies, embed: bool = True):
 
 
 def search_and_import(query: str, limit: int = 5):
-    """Find movies on TMDB by title, store them locally, and return them as cards."""
     movies = search_titles(query, limit)
     ids = import_movies(movies)
     return [

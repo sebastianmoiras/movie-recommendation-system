@@ -14,7 +14,6 @@ logger = logging.getLogger("notflix")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Nothing to load: embeddings live in the database and are computed by the OpenAI API
     yield
     close_pool()
 
@@ -25,12 +24,12 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Comma-separated list, e.g. "http://localhost:8501,https://notflix.streamlit.app"
+# pisah pakai koma, misal "http://localhost:8501,https://notflix.streamlit.app"
 _origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_origins,
-    # Auth uses a Bearer header, not cookies. Wildcard origins with credentials are invalid anyway.
+    # auth pakai bearer token, bukan cookie
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],

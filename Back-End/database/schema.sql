@@ -1,5 +1,4 @@
--- Database schema for the movie recommendation backend.
--- Safe to run more than once (IF NOT EXISTS).
+-- schema notflix, aman dijalanin berkali-kali
 
 CREATE TABLE IF NOT EXISTS movies (
     movieid           SERIAL PRIMARY KEY,
@@ -47,15 +46,14 @@ CREATE TABLE IF NOT EXISTS feedback (
 );
 CREATE INDEX IF NOT EXISTS idx_feedback_movieid ON feedback(movieid);
 
--- TMDB integration (sync_tmdb.py / on-demand search): added to existing databases too
+-- kolom tmdb
 ALTER TABLE movies ADD COLUMN IF NOT EXISTS tmdb_id      INT;
 ALTER TABLE movies ADD COLUMN IF NOT EXISTS vote_average REAL;
 ALTER TABLE movies ADD COLUMN IF NOT EXISTS popularity   REAL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_movies_tmdb_id ON movies(tmdb_id);
 CREATE INDEX IF NOT EXISTS idx_movies_lower_title ON movies(lower(title));
 
--- Semantic search: one OpenAI embedding per movie (title + genres + overview).
--- The vector size must match EMBEDDING_DIMENSIONS (default 512).
+-- embedding per film (title + genres + overview), ukuran harus sama kayak EMBEDDING_DIMENSIONS
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE TABLE IF NOT EXISTS movie_embeddings (
     movieid     INT PRIMARY KEY REFERENCES movies(movieid) ON DELETE CASCADE,
@@ -65,9 +63,8 @@ CREATE TABLE IF NOT EXISTS movie_embeddings (
 CREATE INDEX IF NOT EXISTS idx_movie_embeddings_hnsw
     ON movie_embeddings USING hnsw (embedding vector_cosine_ops);
 
--- Supabase exposes the public schema through its REST API with the (public) anon key.
--- RLS without policies blocks that API entirely; the backend connects as the table
--- owner (postgres), which is not affected by RLS.
+-- rls nyala tanpa policy biar tabel ga bisa diakses lewat REST API supabase (anon key)
+-- backend konek sebagai postgres jadi ga kena rls
 ALTER TABLE movies       ENABLE ROW LEVEL SECURITY;
 ALTER TABLE genres       ENABLE ROW LEVEL SECURITY;
 ALTER TABLE movie_genres ENABLE ROW LEVEL SECURITY;

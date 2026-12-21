@@ -1,10 +1,3 @@
-"""
-Movie embeddings: OpenAI text embeddings stored in Postgres with pgvector.
-
-Every movie is embedded once (title + genres + overview) into the movie_embeddings
-table. At request time only the search text is embedded; finding the closest movies
-is a single SQL query.
-"""
 import logging
 import os
 from functools import lru_cache
@@ -17,9 +10,9 @@ from database.connection import get_connection
 logger = logging.getLogger(__name__)
 
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "text-embedding-3-small")
-# Must match the vector(...) size of movie_embeddings.embedding in database/schema.sql
+# harus sama kayak vector(512) di schema.sql
 EMBEDDING_DIMENSIONS = int(os.getenv("EMBEDDING_DIMENSIONS", "512"))
-BATCH_SIZE = 500  # texts per OpenAI request
+BATCH_SIZE = 500  # per request ke openai
 
 
 @lru_cache(maxsize=1)
@@ -32,7 +25,6 @@ def _client():
 
 
 def _encode(texts):
-    """Embed texts with OpenAI. The vectors come back unit length, so cosine = dot product."""
     out = []
     for start in range(0, len(texts), BATCH_SIZE):
         batch = [t.replace("\n", " ")[:8000] or " " for t in texts[start : start + BATCH_SIZE]]
@@ -54,13 +46,6 @@ def count_embeddings() -> int:
 
 
 def build_embeddings(movieids=None, only_missing: bool = False):
-    """
-    Embed movies and store them in movie_embeddings. Safe to run again.
-
-    With movieids, only those movies are (re)embedded, e.g. after a TMDB sync.
-    With only_missing, movies that already have an embedding are skipped.
-    Returns the number of movies embedded.
-    """
     conditions, params = [], []
     if movieids is not None:
         conditions.append("m.movieid = ANY(%s)")
@@ -104,7 +89,6 @@ def build_embeddings(movieids=None, only_missing: bool = False):
 
 
 def get_embeddings(movieids):
-    """Stored embeddings for the given movies, as {movieid: np.ndarray} (missing ids are skipped)."""
     if not movieids:
         return {}
     with get_connection() as conn, conn.cursor() as cur:
@@ -116,18 +100,13 @@ def get_embeddings(movieids):
 
 
 def nearest_movies(vector, n_results: int = 10, exclude=()):
-    """
-    Movies closest to a vector, as [(movieid, title, poster_url, similarity)], best first.
-
-    Movies in exclude, and duplicate titles (also of excluded movies), are skipped.
-    """
     exclude = sorted({int(m) for m in exclude})
-    # Extra room for duplicate titles, which are removed below
+    # lebihin dikit buat judul dobel
     limit = n_results * 2 + 10
     query_vec = _to_pgvector(vector)
 
     with get_connection() as conn, conn.cursor() as cur:
-        # The HNSW index returns at most ef_search rows (default 40)
+        # hnsw defaultnya cuma balikin 40 row
         cur.execute(f"SET LOCAL hnsw.ef_search = {max(40, min(limit, 1000))}")
         cur.execute(
             """
@@ -162,7 +141,6 @@ def nearest_movies(vector, n_results: int = 10, exclude=()):
 
 
 def similar_movies(movieid: int, n_results: int = 10):
-    """Movies whose title, genres and overview are closest to one movie."""
     vector = get_embeddings([movieid]).get(int(movieid))
     if vector is None:
         return []
@@ -173,7 +151,6 @@ def similar_movies(movieid: int, n_results: int = 10):
 
 
 def search_by_embedding(query: str, n_results: int = 10):
-    """Movies whose meaning is closest to a free-text query."""
     vector = _encode([query])[0]
     return [
         {"movieid": m, "title": t, "poster_url": p}
