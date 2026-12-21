@@ -1,81 +1,103 @@
+"""
+Movie embeddings: OpenAI text embeddings stored in Postgres with pgvector.
+
+Every movie is embedded once (title + genres + overview) into the movie_embeddings
+table. At request time only the search text is embedded; finding the closest movies
+is a single SQL query.
+"""
 import logging
 import os
 from functools import lru_cache
 
-import chromadb
 import numpy as np
+from psycopg2.extras import execute_values
 
 from database.connection import get_connection
 
 logger = logging.getLogger(__name__)
 
-MODEL_NAME = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
-CHROMA_PATH = os.getenv("CHROMA_PATH", "./.chroma_db")
-COLLECTION_NAME = "movies"
-BATCH_SIZE = 256
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "text-embedding-3-small")
+# Must match the vector(...) size of movie_embeddings.embedding in database/schema.sql
+EMBEDDING_DIMENSIONS = int(os.getenv("EMBEDDING_DIMENSIONS", "512"))
+BATCH_SIZE = 500  # texts per OpenAI request
 
 
 @lru_cache(maxsize=1)
-def get_model():
-    # Imported here so that importing this module stays fast (torch is heavy)
-    from sentence_transformers import SentenceTransformer
+def _client():
+    from openai import OpenAI
 
-    logger.info("Loading embedding model %s", MODEL_NAME)
-    return SentenceTransformer(MODEL_NAME)
-
-
-@lru_cache(maxsize=1)
-def get_collection():
-    client = chromadb.PersistentClient(path=CHROMA_PATH)
-    # Cosine distance fits sentence embeddings (only applies when the collection is first created)
-    return client.get_or_create_collection(
-        name=COLLECTION_NAME, metadata={"hnsw:space": "cosine"}
-    )
+    if not os.getenv("OPENAI_API_KEY"):
+        raise RuntimeError("OPENAI_API_KEY is not set")
+    return OpenAI(timeout=30, max_retries=2)
 
 
 def _encode(texts):
-    return get_model().encode(
-        texts, batch_size=64, normalize_embeddings=True, show_progress_bar=False
-    ).tolist()
+    """Embed texts with OpenAI. The vectors come back unit length, so cosine = dot product."""
+    out = []
+    for start in range(0, len(texts), BATCH_SIZE):
+        batch = [t.replace("\n", " ")[:8000] or " " for t in texts[start : start + BATCH_SIZE]]
+        resp = _client().embeddings.create(
+            model=EMBEDDING_MODEL, input=batch, dimensions=EMBEDDING_DIMENSIONS
+        )
+        out.extend(item.embedding for item in sorted(resp.data, key=lambda d: d.index))
+    return out
 
 
-def build_embeddings(movieids=None):
+def _to_pgvector(vector) -> str:
+    return "[" + ",".join(f"{float(x):.7g}" for x in vector) + "]"
+
+
+def count_embeddings() -> int:
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM movie_embeddings")
+        return cur.fetchone()[0]
+
+
+def build_embeddings(movieids=None, only_missing: bool = False):
     """
-    (Re)build the vector store from the movies table. Safe to run again.
+    Embed movies and store them in movie_embeddings. Safe to run again.
 
     With movieids, only those movies are (re)embedded, e.g. after a TMDB sync.
+    With only_missing, movies that already have an embedding are skipped.
+    Returns the number of movies embedded.
     """
-    where = "WHERE m.movieid = ANY(%s)" if movieids is not None else ""
-    with get_connection() as conn, conn.cursor() as cursor:
-        cursor.execute(
+    conditions, params = [], []
+    if movieids is not None:
+        conditions.append("m.movieid = ANY(%s)")
+        params.append(list(movieids))
+    if only_missing:
+        conditions.append("NOT EXISTS (SELECT 1 FROM movie_embeddings e WHERE e.movieid = m.movieid)")
+    where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
             f"""
             SELECT m.movieid,
                    m.title,
                    COALESCE(m.overview, '') AS overview,
-                   COALESCE(STRING_AGG(g.name, ', ' ORDER BY g.name), '') AS genres,
-                   COALESCE(m.poster_url, '') AS poster_url
+                   COALESCE(STRING_AGG(g.name, ', ' ORDER BY g.name), '') AS genres
             FROM movies m
             LEFT JOIN movie_genres mg ON m.movieid = mg.movieid
             LEFT JOIN genres g ON mg.genreid = g.genreid
             {where}
-            GROUP BY m.movieid, m.title, m.overview, m.poster_url
+            GROUP BY m.movieid, m.title, m.overview
+            ORDER BY m.movieid
             """,
-            (list(movieids),) if movieids is not None else None,
+            params or None,
         )
-        rows = cursor.fetchall()
+        rows = cur.fetchall()
 
-    collection = get_collection()
     for start in range(0, len(rows), BATCH_SIZE):
         batch = rows[start : start + BATCH_SIZE]
-        ids, documents, metadatas = [], [], []
-        for movieid, title, overview, genres, poster_url in batch:
-            ids.append(str(movieid))
-            documents.append(f"{title}. {genres}. {overview}")
-            metadatas.append({"title": title or "", "poster_url": poster_url})
-
-        collection.upsert(
-            ids=ids, embeddings=_encode(documents), documents=documents, metadatas=metadatas
-        )
+        vectors = _encode([f"{title}. {genres}. {overview}" for _, title, overview, genres in batch])
+        with get_connection() as conn, conn.cursor() as cur:
+            execute_values(
+                cur,
+                "INSERT INTO movie_embeddings (movieid, embedding) VALUES %s "
+                "ON CONFLICT (movieid) DO UPDATE SET embedding = EXCLUDED.embedding, embedded_at = now()",
+                [(row[0], _to_pgvector(vec)) for row, vec in zip(batch, vectors)],
+                template="(%s, %s::vector)",
+            )
         logger.info("Embedded %d/%d movies", min(start + BATCH_SIZE, len(rows)), len(rows))
 
     return len(rows)
@@ -85,8 +107,12 @@ def get_embeddings(movieids):
     """Stored embeddings for the given movies, as {movieid: np.ndarray} (missing ids are skipped)."""
     if not movieids:
         return {}
-    got = get_collection().get(ids=[str(m) for m in movieids], include=["embeddings"])
-    return {int(i): np.asarray(e, dtype=float) for i, e in zip(got["ids"], got["embeddings"])}
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT movieid, embedding::real[] FROM movie_embeddings WHERE movieid = ANY(%s)",
+            ([int(m) for m in movieids],),
+        )
+        return {movieid: np.asarray(vec, dtype=float) for movieid, vec in cur.fetchall()}
 
 
 def nearest_movies(vector, n_results: int = 10, exclude=()):
@@ -95,37 +121,41 @@ def nearest_movies(vector, n_results: int = 10, exclude=()):
 
     Movies in exclude, and duplicate titles (also of excluded movies), are skipped.
     """
-    collection = get_collection()
-    total = collection.count()
-    if total == 0:
-        logger.warning("Vector store is empty. Run `python init_vectors.py` first.")
-        return []
+    exclude = sorted({int(m) for m in exclude})
+    # Extra room for duplicate titles, which are removed below
+    limit = n_results * 2 + 10
+    query_vec = _to_pgvector(vector)
 
-    exclude = {int(m) for m in exclude}
-    results = collection.query(
-        query_embeddings=[np.asarray(vector, dtype=float).tolist()],
-        # Extra room for excluded movies and duplicate titles
-        n_results=min(n_results * 2 + len(exclude), total),
-        include=["metadatas", "distances"],
-    )
+    with get_connection() as conn, conn.cursor() as cur:
+        # The HNSW index returns at most ef_search rows (default 40)
+        cur.execute(f"SET LOCAL hnsw.ef_search = {max(40, min(limit, 1000))}")
+        cur.execute(
+            """
+            SELECT e.movieid, m.title, m.poster_url, 1 - (e.embedding <=> %s::vector) AS similarity
+            FROM movie_embeddings e
+            JOIN movies m ON m.movieid = e.movieid
+            WHERE e.movieid <> ALL(%s)
+            ORDER BY e.embedding <=> %s::vector
+            LIMIT %s
+            """,
+            (query_vec, exclude, query_vec, limit),
+        )
+        rows = cur.fetchall()
+        excluded_titles = set()
+        if exclude:
+            cur.execute("SELECT title FROM movies WHERE movieid = ANY(%s)", (exclude,))
+            excluded_titles = {r[0] for r in cur.fetchall()}
 
-    excluded_titles = set()
-    if exclude:
-        got = collection.get(ids=[str(m) for m in exclude], include=["metadatas"])
-        excluded_titles = {(md or {}).get("title", "") for md in got["metadatas"]}
+    if not rows:
+        logger.warning("No movie embeddings found. Run `python init_vectors.py` first.")
 
     seen = set(excluded_titles)
     out = []
-    for movieid, md, dist in zip(
-        results["ids"][0], results["metadatas"][0], results["distances"][0]
-    ):
-        movieid = int(movieid)
-        title = (md or {}).get("title", "")
-        if movieid in exclude or title in seen:
+    for movieid, title, poster_url, similarity in rows:
+        if title in seen:
             continue
         seen.add(title)
-        # Cosine distance -> similarity
-        out.append((movieid, title, (md or {}).get("poster_url") or None, 1.0 - float(dist)))
+        out.append((movieid, title, poster_url or None, float(similarity)))
         if len(out) >= n_results:
             break
     return out
@@ -143,30 +173,9 @@ def similar_movies(movieid: int, n_results: int = 10):
 
 
 def search_by_embedding(query: str, n_results: int = 10):
-    collection = get_collection()
-    total = collection.count()
-    if total == 0:
-        logger.warning("Vector store is empty. Run `python init_vectors.py` first.")
-        return []
-
-    # Ask for extra results because duplicate titles are removed below
-    results = collection.query(
-        query_embeddings=_encode([query]),
-        n_results=min(n_results * 2, total),
-        include=["metadatas"],
-    )
-
-    seen = set()
-    unique = []
-    for movieid, md in zip(results["ids"][0], results["metadatas"][0]):
-        title = md.get("title", "")
-        if title in seen:
-            continue
-        seen.add(title)
-        unique.append(
-            {"movieid": int(movieid), "title": title, "poster_url": md.get("poster_url") or None}
-        )
-        if len(unique) >= n_results:
-            break
-
-    return unique
+    """Movies whose meaning is closest to a free-text query."""
+    vector = _encode([query])[0]
+    return [
+        {"movieid": m, "title": t, "poster_url": p}
+        for m, t, p, _ in nearest_movies(vector, n_results)
+    ]

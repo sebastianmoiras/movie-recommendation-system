@@ -25,7 +25,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--lists", nargs="+", choices=sorted(tmdb_service.LISTS), default=list(tmdb_service.LISTS))
     parser.add_argument("--pages", type=int, default=5, help="pages per list, 20 movies each (default 5)")
-    parser.add_argument("--no-embed", action="store_true", help="skip updating the Chroma vector store")
+    parser.add_argument("--no-embed", action="store_true", help="skip embedding the synced movies")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

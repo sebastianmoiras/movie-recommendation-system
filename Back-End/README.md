@@ -1,20 +1,11 @@
----
-title: Notflix API
-emoji: 🎬
-colorFrom: red
-colorTo: gray
-sdk: docker
-app_port: 8000
-pinned: false
----
-
 # Notflix API
 
 FastAPI backend of [Notflix](https://github.com/sebastianmoiras/movie-recommendation-system),
 a movie recommender (collaborative, content-based and hybrid filtering, semantic search).
 
-The header above is the configuration for deploying this folder as a Hugging Face Space (Docker).
-Set `DATABASE_URL`, `SECRET_KEY` and optionally `TMDB_API_KEY` as Space secrets.
-The semantic-search index is rebuilt from the database on startup when it is empty.
+Deployed on Vercel (this folder is the project root, region `fra1` next to the database).
+Environment variables: `DATABASE_URL` (Supabase transaction pooler, port 6543), `SECRET_KEY`,
+`OPENAI_API_KEY`, `TMDB_API_KEY` (optional), `DB_POOL_MIN=0`, `DB_POOL_MAX=3`.
+Movie embeddings live in the `movie_embeddings` table (pgvector); fill it once with `python init_vectors.py`.
 
 Interactive API docs: `/docs`.

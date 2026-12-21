@@ -2,7 +2,7 @@
 TMDB (The Movie Database) client and importer.
 
 Movies from TMDB are stored in our own tables (keyed by movies.tmdb_id) and embedded
-into Chroma, so the recommenders keep working on stable local ids.
+into pgvector, so the recommenders keep working on stable local ids.
 Needs TMDB_API_KEY: a v3 API key or a v4 "API Read Access Token" (starts with "eyJ").
 """
 import logging
@@ -256,7 +256,6 @@ def import_movies(movies, embed: bool = True):
             )
 
     if embed and movieids:
-        # Imported here: vector_service loads chromadb, which the sync script may not need
         from services.vector_service import build_embeddings
 
         build_embeddings(movieids)

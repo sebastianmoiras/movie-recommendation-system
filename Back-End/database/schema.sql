@@ -54,6 +54,17 @@ ALTER TABLE movies ADD COLUMN IF NOT EXISTS popularity   REAL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_movies_tmdb_id ON movies(tmdb_id);
 CREATE INDEX IF NOT EXISTS idx_movies_lower_title ON movies(lower(title));
 
+-- Semantic search: one OpenAI embedding per movie (title + genres + overview).
+-- The vector size must match EMBEDDING_DIMENSIONS (default 512).
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE TABLE IF NOT EXISTS movie_embeddings (
+    movieid     INT PRIMARY KEY REFERENCES movies(movieid) ON DELETE CASCADE,
+    embedding   vector(512) NOT NULL,
+    embedded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_movie_embeddings_hnsw
+    ON movie_embeddings USING hnsw (embedding vector_cosine_ops);
+
 -- Supabase exposes the public schema through its REST API with the (public) anon key.
 -- RLS without policies blocks that API entirely; the backend connects as the table
 -- owner (postgres), which is not affected by RLS.
@@ -63,3 +74,4 @@ ALTER TABLE movie_genres ENABLE ROW LEVEL SECURITY;
 ALTER TABLE users        ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_genres  ENABLE ROW LEVEL SECURITY;
 ALTER TABLE feedback     ENABLE ROW LEVEL SECURITY;
+ALTER TABLE movie_embeddings ENABLE ROW LEVEL SECURITY;
