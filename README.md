@@ -63,13 +63,13 @@ docker compose exec backend python init_vectors.py   # first run only, stored in
 | GET | `/movies/{id}/similar` | - | Content-based "more like this" |
 | GET | `/genres` | - | All genres |
 | GET | `/search?query=` | - | Semantic search (OpenAI embeddings + pgvector), plus TMDB title matches |
-| POST | `/feedback` | Bearer | `movieid`, `rating` (1-5), `liked` |
+| POST | `/feedback` | Bearer | `movieid`, `rating` (1-5) |
 | GET | `/recommend?strategy=` | Bearer | Personalized recommendations: `hybrid` (default), `collaborative`, `content`, `genre` |
-| GET | `/liked-movies` | Bearer | Movies the user liked |
+| GET | `/liked-movies` | Bearer | Movies the user rated 4 or 5 |
 | GET | `/health` | - | Health check |
 
 ## How recommendations work
-Each feedback becomes a score: rating ±1 for like/dislike (clipped to 1-5).
+Each rating (1-5) is the score; 3 is neutral, and a 4 or 5 counts as liked.
 
 **Collaborative filtering (user-based)**
 1. Cosine similarity is computed between the user and every user who rated at least one movie in common.

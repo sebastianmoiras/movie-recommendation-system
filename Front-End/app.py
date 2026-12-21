@@ -367,21 +367,23 @@ def movie_detail_page():
         st.write("**Overview:**")
         st.write(m.get("overview") or "No description")
 
-        st.subheader("⭐ Your Feedback")
+        st.subheader("⭐ Your Rating")
         with st.form(f"feedback_{movie_id}"):
-            rating = st.slider("Rating (1-5)", 1, 5, 3)
-            liked = st.radio("Do you like this movie?", ["👍 Like", "👎 Dislike"], horizontal=True)
-            submitted = st.form_submit_button("Submit Feedback", type="primary")
+            rating = st.slider(
+                "Rating (1-5)", 1, 5, 3,
+                help="1 = hated it, 3 = it was okay, 5 = loved it. A 4 or 5 adds it to your liked movies.",
+            )
+            submitted = st.form_submit_button("Submit Rating", type="primary")
 
         if submitted:
             try:
                 data = api(
                     "POST", "/feedback", auth=True,
-                    params={"movieid": movie_id, "rating": rating, "liked": liked == "👍 Like"},
+                    params={"movieid": movie_id, "rating": rating},
                 )
                 if data.get("success"):
                     invalidate_user_data()  # recommendations / liked list depend on feedback
-                    st.success("Feedback saved!")
+                    st.success("Rating saved!")
                 else:
                     st.error(data.get("message", "Failed to save feedback"))
             except ApiError as e:
@@ -449,6 +451,7 @@ def recommend_page():
 def liked_movies_page():
     sidebar_menu()
     st.title("❤️ My Liked Movies")
+    st.caption("Movies you rated 4 or 5.")
 
     if st.session_state["liked_movies"] is None:
         try:
@@ -460,7 +463,7 @@ def liked_movies_page():
 
     movies = st.session_state["liked_movies"]
     if not movies:
-        st.info("You haven't liked any movies yet.")
+        st.info("No liked movies yet. Rate a movie 4 or 5 to add it here.")
     else:
         movie_grid(movies, "liked")
 

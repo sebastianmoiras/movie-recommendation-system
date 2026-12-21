@@ -11,11 +11,11 @@ router = APIRouter(tags=["recommendation"])
 @router.post("/feedback")
 def feedback(
     movieid: int,
-    liked: bool,
     rating: int = Query(..., ge=1, le=5),
     current_user: dict = Depends(get_current_user),
 ):
-    return add_feedback(current_user["userid"], movieid, rating, liked)
+    """Rate a movie from 1 to 5. Ratings of 4 or 5 count as liked."""
+    return add_feedback(current_user["userid"], movieid, rating)
 
 
 @router.get("/recommend")

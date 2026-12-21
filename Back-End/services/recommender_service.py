@@ -25,9 +25,14 @@ STRATEGIES = ("hybrid", "collaborative", "content", "genre")
 
 
 # 1. Add / update feedback
-def add_feedback(userid: int, movieid: int, rating: int, liked: bool):
+LIKED_MIN_RATING = 4  # a rating of 4 or 5 counts as liked
+
+
+def add_feedback(userid: int, movieid: int, rating: int):
     if rating < 1 or rating > 5:
-        return {"success": False, "message": "Rating harus antara 1 sampai 5"}
+        return {"success": False, "message": "Rating must be between 1 and 5"}
+    # Kept in sync with the rating so the column stays meaningful for old queries
+    liked = rating >= LIKED_MIN_RATING
 
     with get_connection() as conn, conn.cursor() as cursor:
         cursor.execute("SELECT 1 FROM movies WHERE movieid = %s", (movieid,))
@@ -54,10 +59,9 @@ def add_feedback(userid: int, movieid: int, rating: int, liked: bool):
     return {"success": True, "message": "Feedback saved!"}
 
 
-# 2. Combined score from rating + like (vectorised version of the old per-row function)
+# 2. The score of a movie is simply the user's rating (1-5)
 def compute_scores(df: pd.DataFrame) -> pd.Series:
-    adjust = df["liked"].map({True: 1, False: -1}).fillna(0)
-    return (df["rating"].astype(float) + adjust).clip(1, 5)
+    return df["rating"].astype(float)
 
 
 def _cards(rows):
@@ -333,10 +337,10 @@ def get_liked_movies(userid: int, limit: int = 50):
             SELECT m.movieid, m.title, m.poster_url
             FROM feedback f
             JOIN movies m ON f.movieid = m.movieid
-            WHERE f.userid = %s AND f.liked = TRUE
+            WHERE f.userid = %s AND f.rating >= %s
             ORDER BY f.rating DESC, m.title
             LIMIT %s
             """,
-            (userid, limit),
+            (userid, LIKED_MIN_RATING, limit),
         )
         return _cards(cursor.fetchall())
